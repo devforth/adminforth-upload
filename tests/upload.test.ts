@@ -50,10 +50,14 @@ function createStorageAdapter() {
 
 const ADMIN_USER = { pk: 'user-1', username: 'admin', dbUser: {} };
 
-function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true } } = {}) {
+function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any } = {}) {
   const storageAdapter = createStorageAdapter();
   // the hooks get records from core, the tests only keep them in memory
-  const resource = { records };
+  const get = async (filter: any) => {
+    const { field, value } = Array.isArray(filter) ? filter[0] : filter;
+    return resource.records.find((r) => r[field] === value) ?? null;
+  };
+  const resource = { records, get, asUser: () => ({ get }) };
   const resourceConfig: any = {
     resourceId: 'photos',
     label: 'Photos',
@@ -76,15 +80,16 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
     allowedFileExtensions: ['png', 'jpg'],
     maxFileSize: 1000,
     filePath: ({ originalFilename, originalExtension }: any) => `photos/${originalFilename}.${originalExtension}`,
+    generation,
   } as any);
   plugin.modifyResourceConfig(adminforth, resourceConfig);
   plugin.validateConfigAfterDiscover(adminforth, resourceConfig);
 
   const endpoints: Record<string, any> = {};
   plugin.setupEndpoints({ endpoint: (definition: any) => { endpoints[definition.path] = definition.handler; } });
-  const callEndpoint = (name: string, body: any) => {
+  const callEndpoint = (name: string, body: any, adminUser = ADMIN_USER) => {
     const response = { setStatus: vi.fn() };
-    return endpoints[`/plugin/test-plugin/${name}`]({ body, adminUser: ADMIN_USER, response });
+    return endpoints[`/plugin/test-plugin/${name}`]({ body, adminUser, response });
   };
 
   adminforthMock.interpretResource.mockResolvedValue({ allowedActions: allowed });
@@ -267,5 +272,48 @@ describe('image generation', () => {
 
     expect(endpoints['/plugin/test-plugin/create-image-generation-job']).toBeUndefined();
     expect(endpoints['/plugin/test-plugin/get-file-download-url']).toBeDefined();
+  });
+
+  function setupGeneration() {
+    const generate = vi.fn(async () => ({ imageURLs: ['https://ai/generated.png'] }));
+    const generation = {
+      adapter: { generate },
+      countToGenerate: 1,
+      outputSize: '1024x1024',
+      attachFiles: () => ['https://cdn/ref-0.png', 'https://cdn/ref-1.png'],
+    };
+    return { generate, ...setup({ records: [{ id: '1', path: 'photos/old.png' }], generation }) };
+  }
+
+  it('builds the attachment URLs on the server: attachFiles by index, an uploaded file by its path', async () => {
+    const { callEndpoint, generate } = setupGeneration();
+    const { filePath } = await callEndpoint('get_file_upload_url', {
+      originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500,
+    });
+
+    const result = await callEndpoint('create-image-generation-job', {
+      prompt: 'a cat', recordId: '1', attachFileIndexes: [1], uploadedFilePaths: [filePath],
+    });
+
+    expect(result).toMatchObject({ ok: true });
+    await vi.waitFor(() => expect(generate).toHaveBeenCalled());
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+      inputFiles: ['https://cdn/ref-1.png', 'https://storage/photos/cat.png?download'],
+    }));
+  });
+
+  it('rejects a path which was not issued to the user, so neither a URL nor a key of another file reaches the generator', async () => {
+    const { callEndpoint, generate } = setupGeneration();
+    const { filePath } = await callEndpoint('get_file_upload_url', {
+      originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500,
+    }, { ...ADMIN_USER, pk: 'user-2' });
+
+    for (const uploadedFilePath of ['http://169.254.169.254/latest/meta-data/', filePath]) {
+      const result = await callEndpoint('create-image-generation-job', {
+        prompt: 'a cat', recordId: '1', attachFileIndexes: [], uploadedFilePaths: [uploadedFilePath],
+      });
+      expect(result).toEqual({ ok: false, error: 'You can attach only files you uploaded' });
+    }
+    expect(generate).not.toHaveBeenCalled();
   });
 });

@@ -21,10 +21,12 @@ const getFileUploadUrlBodySchema = z.object({
   recordPk: z.union([z.string(), z.number()]).nullish(),
 }).strict();
 
+// attachments come as references, not URLs: the server builds the URLs itself, so a client can't make it fetch any URL
 const createImageGenerationJobBodySchema = z.object({
   prompt: z.string(),
   recordId: z.union([z.string(), z.number()]).nullish(),
-  requestAttachmentFiles: z.array(z.string()),
+  attachFileIndexes: z.array(z.number().int()),
+  uploadedFilePaths: z.array(z.string()),
 }).strict();
 
 const jobStatusBodySchema = z.object({
@@ -94,6 +96,8 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   otf: 'font/otf',
 };
 const jobs = new Map();
+// shortcut: in memory like `jobs`, so with several app instances a generation has to reach the instance which issued the upload URL
+const issuedFilePaths = new Map<string, any>(); // file path -> pk of the user it was issued to
 export default class UploadPlugin extends AdminForthPlugin {
   options: PluginOptions;
 
@@ -218,15 +222,20 @@ export default class UploadPlugin extends AdminForthPlugin {
     return this.options.storageAdapter.markKeyForDeletion(filePath);
   }
 
-  private async generateImages(jobId: string, prompt: string,requestAttachmentFiles: string[], recordId: any, adminUser: any, headers: any) {
+  private async getAttachFiles(record: any, adminUser: AdminUser): Promise<string[]> {
+    if (!record || !this.options.generation.attachFiles) return [];
+    const files = await this.options.generation.attachFiles({ record, adminUser });
+    return Array.isArray(files) ? files : [files];
+  }
+
+  private async generateImages(jobId: string, prompt: string, attachmentFiles: string[], headers: any) {
     if (this.options.generation.rateLimit?.limit) {
       if (!await this.rateLimiter.consume(`${this.pluginInstanceId}-${this.adminforth.auth.getClientIp(headers)}`)) {
         jobs.set(jobId, { status: "failed", error: this.options.generation.rateLimit.errorMessage });
         return { error: this.options.generation.rateLimit.errorMessage };
       }
     }
-    let attachmentFiles = requestAttachmentFiles;
-    
+
     let error: string | undefined = undefined;
 
     const STUB_MODE = false;
@@ -600,8 +609,13 @@ export default class UploadPlugin extends AdminForthPlugin {
           return { error };
         }
 
-        return this.getFileUploadUrl( originalFilename, contentType, size, originalExtension, recordPk, record );
-
+        const result = await this.getFileUploadUrl( originalFilename, contentType, size, originalExtension, recordPk, record );
+        if ('filePath' in result) {
+          // only a path issued here may be attached to a generation, otherwise any key in the bucket could be fed to it
+          issuedFilePaths.set(result.filePath, adminUser.pk);
+          setTimeout(() => issuedFilePaths.delete(result.filePath), 1_800_000);
+        }
+        return result;
       }
     });
 
@@ -679,17 +693,28 @@ export default class UploadPlugin extends AdminForthPlugin {
       request_schema: createImageGenerationJobBodySchema,
       handler: async ({ body, adminUser, headers, response }) => {
         const data = body as z.infer<typeof createImageGenerationJobBodySchema>;
-        const { prompt, recordId, requestAttachmentFiles } = data;
+        const { prompt, recordId, attachFileIndexes, uploadedFilePaths } = data;
         // generating an image is uploading one, so it needs the same permission
-        const { allowed, error } = await this.checkUploadAllowed(adminUser, recordId);
+        const { allowed, error, record } = await this.checkUploadAllowed(adminUser, recordId);
         if (!allowed) {
           response.setStatus(403);
           return { ok: false, error };
         }
+        if (uploadedFilePaths.some((filePath) => issuedFilePaths.get(filePath) !== adminUser.pk)) {
+          response.setStatus(403);
+          return { ok: false, error: 'You can attach only files you uploaded' };
+        }
+        const attachFiles = await this.getAttachFiles(record, adminUser);
+        const attachmentFiles = [
+          ...attachFiles.filter((_, index) => attachFileIndexes.includes(index)),
+          ...await Promise.all(uploadedFilePaths.map((filePath) => this.options.preview?.previewUrl
+            ? this.options.preview.previewUrl({ filePath })
+            : this.options.storageAdapter.getDownloadUrl(filePath, 1800))),
+        ];
         const jobId = randomUUID();
         jobs.set(jobId, { status: "in_progress" });
 
-        this.generateImages(jobId, prompt, requestAttachmentFiles, recordId, adminUser, headers);
+        this.generateImages(jobId, prompt, attachmentFiles, headers);
         setTimeout(() => jobs.delete(jobId), 1_800_000);
         setTimeout(() => {jobs.set(jobId, { status: "timeout" });}, 300_000);
 
@@ -742,13 +767,7 @@ export default class UploadPlugin extends AdminForthPlugin {
           return { error };
         }
 
-        if (!this.options.generation.attachFiles) return { files: [] };
-    
-        const files = await this.options.generation.attachFiles({ record, adminUser });
-    
-        return {
-          files: Array.isArray(files) ? files : [files],
-        };
+        return { files: await this.getAttachFiles(record, adminUser) };
       },
     });
 

@@ -19,12 +19,12 @@
 
       <!-- Thumbnails -->
       <div class="flex flex-wrap gap-2">
-        <div class="group relative" v-for="(img, key) in requestAttachmentFilesUrls" :key="key">
+        <div class="group relative" v-for="(file, key) in requestAttachmentFiles" :key="key">
           <img
-            :src="img"
+            :src="file.url"
             class="w-14 h-14 object-cover rounded-default cursor-zoom-in border border-lightFormBorder hover:border-lightPrimary dark:border-darkFormBorder dark:hover:border-darkPrimary transition-colors"
             :alt="`Attachment ${key + 1}`"
-            @click="zoomImage(img)"
+            @click="zoomImage(file.url)"
           />
           <button
             type="button"
@@ -40,7 +40,7 @@
         <button
           v-if="!uploading"
           type="button"
-          :disabled="requestAttachmentFilesUrls.length >= 1"
+          :disabled="requestAttachmentFiles.length >= 1"
           class="flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-default border border-dashed border-lightDropzoneBorder bg-lightDropzoneBackground text-lightDropzoneIcon hover:border-lightDropzoneBorderHover hover:bg-lightDropzoneBackgroundHover dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground dark:text-darkDropzoneIcon dark:hover:border-darkDropzoneBorderHover dark:hover:bg-darkDropzoneBackgroundHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           :aria-label="$t('Add image')"
           @click="fileInput?.click()"
@@ -58,12 +58,12 @@
 
         <div
           class="aspect-[4/3] flex items-center justify-center overflow-hidden rounded-lg border border-lightFormBorder bg-lightFormHeading dark:border-darkFormBorder dark:bg-darkFormHeading"
-          :class="requestAttachmentFilesUrls.length ? 'cursor-zoom-in' : ''"
-          @click="requestAttachmentFilesUrls.length && zoomImage(requestAttachmentFilesUrls[0])"
+          :class="requestAttachmentFiles.length ? 'cursor-zoom-in' : ''"
+          @click="requestAttachmentFiles.length && zoomImage(requestAttachmentFiles[0].url)"
         >
           <img
-            v-if="requestAttachmentFilesUrls.length"
-            :src="requestAttachmentFilesUrls[0]"
+            v-if="requestAttachmentFiles.length"
+            :src="requestAttachmentFiles[0].url"
             class="w-full h-full object-cover"
           />
           <span v-else class="px-2 text-center text-xs sm:text-sm text-lightInputPlaceholderText dark:text-darkInputPlaceholderText">{{ $t('No image') }}</span>
@@ -186,7 +186,8 @@ const props = defineProps({
 const images = ref([]);
 const loading = ref(false);
 const attachmentFiles = ref<string[]>([])
-const requestAttachmentFilesUrls = ref<string[]>([]);
+// url is only shown here, the server gets where a file comes from and builds the URL itself
+const requestAttachmentFiles = ref<{ url: string, attachFileIndex?: number, filePath?: string }[]>([]);
 const stopGeneration = ref(false);
 const fileInput = ref<HTMLInputElement | null>(null);
 
@@ -243,7 +244,7 @@ onMounted(async () => {
     });
 
     if (resp?.files?.length) {
-      requestAttachmentFilesUrls.value = resp.files;
+      requestAttachmentFiles.value = resp.files.map((url: string, attachFileIndex: number) => ({ url, attachFileIndex }));
     }
   } catch (err) {
     console.error('Failed to fetch attachment files', err);
@@ -327,7 +328,8 @@ async function generateImages() {
         body: {
           prompt: prompt.value,
           recordId: props.record[props.meta.recorPkFieldName],
-          requestAttachmentFiles: requestAttachmentFilesUrls.value,
+          attachFileIndexes: requestAttachmentFiles.value.filter((file) => file.filePath === undefined).map((file) => file.attachFileIndex),
+          uploadedFilePaths: requestAttachmentFiles.value.filter((file) => file.filePath !== undefined).map((file) => file.filePath),
         },
       });
     } catch (e) {
@@ -422,23 +424,23 @@ async function handleAddFile(event, clipboardFile = null) {
   const files = event?.target?.files || (clipboardFile ? [clipboardFile] : []);
   for (let i = 0; i < files.length; i++) {
     const file = files[i];
-    const fileUrl = await uploadFile(file);
-    if (!fileUrl) continue;
-    requestAttachmentFilesUrls.value.push(fileUrl);
+    const uploaded = await uploadFile(file);
+    if (!uploaded) continue;
+    requestAttachmentFiles.value.push(uploaded);
   }
   fileInput.value!.value = '';
 }
 
 function removeFileFromList(index: number) {
-  requestAttachmentFilesUrls.value.splice(index, 1);
+  requestAttachmentFiles.value.splice(index, 1);
 }
 
 const uploading = ref(false);
 
-async function uploadFile(file: any): Promise<string> {
+async function uploadFile(file: any): Promise<{ url: string, filePath: string } | undefined> {
   const { name, size, type } = file;
 
-  let imgPreview = '';
+  let uploaded: { url: string, filePath: string } | undefined;
 
   const extension = name.split('.').pop();
   const nameNoExtension = name.replace(`.${extension}`, '');
@@ -472,7 +474,6 @@ async function uploadFile(file: any): Promise<string> {
         message: t('File was not uploaded because of error: {error}', { error }),
         variant: 'danger'
       });
-      imgPreview = null;
       return;
     }
 
@@ -492,7 +493,7 @@ async function uploadFile(file: any): Promise<string> {
     });
 
     if (success) {
-      imgPreview = previewUrl;    
+      uploaded = { url: previewUrl, filePath };
     } else {
       throw new Error('File upload failed');
     }
@@ -501,7 +502,7 @@ async function uploadFile(file: any): Promise<string> {
     console.error('File upload failed', err);
   }
   uploading.value = false;
-  return imgPreview;
+  return uploaded;
 }
 
 async function uploadImageOnPaste(event) {
