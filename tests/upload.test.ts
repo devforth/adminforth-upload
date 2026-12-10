@@ -317,3 +317,60 @@ describe('image generation', () => {
     expect(generate).not.toHaveBeenCalled();
   });
 });
+
+describe('commit helpers', () => {
+  // the helpers write as the system, the tests only check what reaches the record and the storage
+  function setupCommit() {
+    const ctx = setup({ records: [{ id: 'r1', path: 'photos/old.png' }] });
+    const writer = {
+      update: vi.fn(async () => ({})),
+      create: vi.fn(async (record: any) => ({ createdRecord: { id: 'new', ...record } })),
+    };
+    (ctx.resource as any).asSystem = () => writer;
+    return { ...ctx, writer };
+  }
+
+  it('commitUrlToUpdateExistingRecord rejects a path getUploadUrl did not issue, so no file of the bucket is read or marked for deletion', async () => {
+    const { plugin, storageAdapter, writer } = setupCommit();
+
+    await expect(plugin.commitUrlToUpdateExistingRecord({ recordId: 'r1', filePath: 'other-app/secret.pdf', adminUser: ADMIN_USER }))
+      .rejects.toThrow('getUploadUrl');
+
+    expect(writer.update).not.toHaveBeenCalled();
+    expect(storageAdapter.getDownloadUrl).not.toHaveBeenCalled();
+    expect(storageAdapter.markKeyForDeletion).not.toHaveBeenCalled();
+  });
+
+  it('commitUrlToNewRecord rejects a path getUploadUrl did not issue', async () => {
+    const { plugin, storageAdapter, writer } = setupCommit();
+
+    await expect(plugin.commitUrlToNewRecord({ filePath: 'other-app/secret.pdf', adminUser: ADMIN_USER }))
+      .rejects.toThrow('getUploadUrl');
+
+    expect(writer.create).not.toHaveBeenCalled();
+    expect(storageAdapter.getDownloadUrl).not.toHaveBeenCalled();
+    expect(storageAdapter.markKeyForNotDeletion).not.toHaveBeenCalled();
+  });
+
+  it('commits a path issued by getUploadUrl once, as the documented flow does', async () => {
+    const { plugin, writer } = setupCommit();
+
+    const { filePath } = await plugin.getUploadUrl({ recordId: 'r1', filename: 'cat.png', contentType: 'image/png' });
+    const result = await plugin.commitUrlToUpdateExistingRecord({ recordId: 'r1', filePath, adminUser: ADMIN_USER });
+
+    expect(result).toEqual({ path: 'photos/cat.png', previewUrl: 'https://storage/photos/cat.png?download' });
+    expect(writer.update).toHaveBeenCalledWith('r1', { path: 'photos/cat.png' });
+    await expect(plugin.commitUrlToUpdateExistingRecord({ recordId: 'r1', filePath, adminUser: ADMIN_USER }))
+      .rejects.toThrow('getUploadUrl');
+  });
+
+  it('commitUrlToNewRecord commits a path issued by getUploadUrl', async () => {
+    const { plugin, writer } = setupCommit();
+
+    const { filePath } = await plugin.getUploadUrl({ filename: 'dog.png', contentType: 'image/png' });
+    const result = await plugin.commitUrlToNewRecord({ filePath, adminUser: ADMIN_USER });
+
+    expect(result).toEqual({ path: 'photos/dog.png', previewUrl: 'https://storage/photos/dog.png?download', newRecordPk: 'new' });
+    expect(writer.create).toHaveBeenCalledWith({ path: 'photos/dog.png' });
+  });
+});

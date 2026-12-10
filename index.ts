@@ -98,6 +98,8 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
 const jobs = new Map();
 // shortcut: in memory like `jobs`, so with several app instances a generation has to reach the instance which issued the upload URL
 const issuedFilePaths = new Map<string, any>(); // file path -> pk of the user it was issued to
+// shortcut: in memory as well, so with several app instances the commit has to reach the instance which ran getUploadUrl; upgrade to an HMAC commit token returned by getUploadUrl then
+const uncommittedUploadPaths = new Set<string>();
 export default class UploadPlugin extends AdminForthPlugin {
   options: PluginOptions;
 
@@ -1184,6 +1186,8 @@ export default class UploadPlugin extends AdminForthPlugin {
       1800,
       size ?? undefined,
     );
+    uncommittedUploadPaths.add(filePath);
+    setTimeout(() => uncommittedUploadPaths.delete(filePath), 1_800_000);
 
     return {
       uploadUrl,
@@ -1241,6 +1245,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       );
     }
 
+    this.takeUncommittedUploadPath(filePath);
     const { error: updateError } = await this.recordWriter(adminUser, extra, existingRecord)
       .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
 
@@ -1274,6 +1279,14 @@ export default class UploadPlugin extends AdminForthPlugin {
    * 
    * You should call this method from your own custom API endpoint after the upload is done.
    */
+  // the commit helpers write as the system, return a download URL and on failure mark the key for deletion,
+  // so they take only a fresh path of getUploadUrl, never any key of the bucket the caller names
+  private takeUncommittedUploadPath(filePath: string) {
+    if (!uncommittedUploadPaths.delete(filePath)) {
+      throw new Error('filePath must be a path returned by getUploadUrl in the last 30 minutes and not committed yet');
+    }
+  }
+
   async commitUrlToNewRecord({
     filePath,
     adminUser,
@@ -1287,6 +1300,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error('resourceConfig is not initialized yet');
     }
 
+    this.takeUncommittedUploadPath(filePath);
     // Mark this key as used so lifecycle rules do not delete it.
     await this.markKeyForNotDeletion(filePath);
 
