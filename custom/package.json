@@ -10,6 +10,6 @@
   "author": "DevForth (https://devforth.io)",
   "license": "ISC",
   "dependencies": {
-    "handlebars": "^4.7.8"
+    "handlebars": "^4.7.10"
   }
 }
