@@ -21,6 +21,7 @@ const adminforthMock = vi.hoisted(() => {
 
   const Filters = {
     EQ: (field: string, value: any) => ({ field, operator: 'eq', value }),
+    LIKE: (field: string, value: any) => ({ field, operator: 'like', value }),
   };
 
   return {
@@ -57,7 +58,9 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
     const { field, value } = Array.isArray(filter) ? filter[0] : filter;
     return resource.records.find((r) => r[field] === value) ?? null;
   };
-  const resource = { records, get, asUser: () => ({ get }) };
+  // LIKE is a substring match, for an array column too
+  const count = async ({ field, value }: any) => resource.records.filter((r) => String(r[field] ?? '').includes(value)).length;
+  const resource = { records, get, count, asUser: () => ({ get }) };
   const resourceConfig: any = {
     resourceId: 'photos',
     label: 'Photos',
@@ -246,6 +249,25 @@ describe('cleanup marks', () => {
     expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledTimes(1);
     expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledWith('photos/b.png');
     expect(storageAdapter.markKeyForNotDeletion).toHaveBeenCalledWith('photos/c.png');
+  });
+
+  it('deleting a clone keeps the file the original record still uses', async () => {
+    const { deleteRecord, storageAdapter } = setup({ records: [{ id: '1', path: 'photos/a.png' }, { id: '2', path: 'photos/a.png' }] });
+
+    await deleteRecord('2');
+
+    expect(storageAdapter.markKeyForDeletion).not.toHaveBeenCalled();
+  });
+
+  it('array column: removing a file from a clone keeps it for the original record', async () => {
+    const { editRecord, storageAdapter } = setup({
+      isArray: true,
+      records: [{ id: '1', path: ['photos/a.png', 'photos/b.png'] }, { id: '2', path: ['photos/a.png', 'photos/b.png'] }],
+    });
+
+    await editRecord('2', { path: ['photos/a.png'] });
+
+    expect(storageAdapter.markKeyForDeletion).not.toHaveBeenCalled();
   });
 
 });

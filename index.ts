@@ -224,6 +224,12 @@ export default class UploadPlugin extends AdminForthPlugin {
     return this.options.storageAdapter.markKeyForDeletion(filePath);
   }
 
+  // a clone or an import may share a key with another record: keep the file while any record still points to it.
+  // LIKE is a substring match, so a false hit only leaves the file in storage
+  private async isKeyInUse(filePath: string) {
+    return await this.adminforth.resource(this.resourceConfig.resourceId).count(Filters.LIKE(this.options.pathColumnName, filePath)) > 0;
+  }
+
   private async getAttachFiles(record: any, adminUser: AdminUser): Promise<string[]> {
     if (!record || !this.options.generation.attachFiles) return [];
     const files = await this.options.generation.attachFiles({ record, adminUser });
@@ -451,6 +457,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       const paths = this.normalizePaths(record?.[pathColumnName]);
       await Promise.all(paths.map(async (p) => {
         try {
+          if (await this.isKeyInUse(p)) return;
           await this.markKeyForDeletion(p);
         } catch (e) {
           // file might be e.g. already deleted, so we catch error
@@ -484,6 +491,7 @@ export default class UploadPlugin extends AdminForthPlugin {
         await Promise.all(toDelete.map(async (p) => {
           // put tag to delete old file
           try {
+            if (await this.isKeyInUse(p)) return;
             await this.markKeyForDeletion(p);
           } catch (e) {
             // file might be e.g. already deleted, so we catch error

@@ -44,7 +44,7 @@ export interface PluginOptions extends PluginsCommonOptions {
    * example:
    * 
    * ```typescript
-   * s3Path: ({originalFilename}) => `/aparts/${originalFilename}`
+   * filePath: ({originalFilename, originalExtension}) => `aparts/${randomUUID()}-${originalFilename}.${originalExtension}`
    * ```
    * 
    */
