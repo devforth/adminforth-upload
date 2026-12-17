@@ -592,6 +592,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'GET',
       path: `/plugin/${this.pluginInstanceId}/averageDuration`,
+      agent: {
+        onlyReadsData: true,
+        callsExternalServices: false,
+      },
       handler: async () => {
         return {
           totalCalls: this.totalCalls,
@@ -604,6 +608,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/get_file_upload_url`,
+      agent: {
+        requiresHumanApproval: false,
+        callsExternalServices: true,
+      },
       request_schema: getFileUploadUrlBodySchema,
       handler: async ({ body, adminUser, response }) => {
         const data = body as z.infer<typeof getFileUploadUrlBodySchema>;
@@ -632,6 +640,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/get-file-download-url`,
+      agent: {
+        onlyReadsData: true,
+        callsExternalServices: true,
+      },
       request_schema: filePathBodySchema,
       handler: async ({ body, adminUser, response }) => {
         const data = body as z.infer<typeof filePathBodySchema>;
@@ -657,6 +669,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/get-file-preview-url`,
+      agent: {
+        onlyReadsData: true,
+        callsExternalServices: false,
+      },
       request_schema: filePathBodySchema,
       handler: async ({ body, adminUser, response }) => {
         const data = body as z.infer<typeof filePathBodySchema>;
@@ -700,6 +716,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/create-image-generation-job`,
+      agent: {
+        requiresHumanApproval: false,
+        callsExternalServices: true,
+      },
       request_schema: createImageGenerationJobBodySchema,
       handler: async ({ body, adminUser, headers, response }) => {
         const data = body as z.infer<typeof createImageGenerationJobBodySchema>;
@@ -735,6 +755,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/get-image-generation-job-status`,
+      agent: {
+        onlyReadsData: true,
+        callsExternalServices: false,
+      },
       request_schema: jobStatusBodySchema,
       handler: async ({ body, adminUser, headers, response }) => {
         const data = body as z.infer<typeof jobStatusBodySchema>;
@@ -763,6 +787,10 @@ export default class UploadPlugin extends AdminForthPlugin {
     server.endpoint({
       method: 'POST',
       path: `/plugin/${this.pluginInstanceId}/get_attachment_files`,
+      agent: {
+        onlyReadsData: true,
+        callsExternalServices: false,
+      },
       request_schema: recordIdBodySchema,
       handler: async ({ body, adminUser, response }) => {
         const data = body as z.infer<typeof recordIdBodySchema>;
