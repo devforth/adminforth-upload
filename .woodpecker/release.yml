@@ -6,16 +6,6 @@ clone:
       depth: 5
 
 steps:
-  init-secrets:
-    when:
-      - event: push
-    image: infisical/cli
-    environment:
-      INFISICAL_TOKEN:
-        from_secret: VAULT_TOKEN
-    commands:
-      - infisical export --domain https://vault.devforth.io/api --format=dotenv-export --env="prod" > /woodpecker/deploy.vault.env
-
   build:
     image: node:24-bookworm
     when:
@@ -24,10 +14,23 @@ steps:
       - corepack enable
       - corepack install --global pnpm@11.24.0
       - apt update && apt install -y rsync
-      - . /woodpecker/deploy.vault.env   
       - pnpm install
       - /bin/bash ./.woodpecker/buildRelease.sh
       - npm audit signatures
+
+  init-secrets:
+    when:
+      - event: push
+        status: [success, failure]
+    image: infisical/cli:0.42.3
+    environment:
+      INFISICAL_TOKEN:
+        from_secret: VAULT_TOKEN
+    commands:
+      # runs after build, so install and build never see secrets; each later step gets only the variables it uses
+      - infisical export --domain https://vault.devforth.io/api --format=dotenv-export --env="prod" > /tmp/vault.env
+      - grep -E '^export DEVELOPERS_SLACK_WEBHOOK=' /tmp/vault.env > /woodpecker/slack.env
+      - if [ "$CI_COMMIT_BRANCH" = main ]; then grep -E '^export (NPM_TOKEN|GITHUB_TOKEN|GH_TOKEN|SLACK_WEBHOOK)=' /tmp/vault.env > /woodpecker/release.env; fi
 
   release:
     image: node:24-bookworm
@@ -39,7 +42,7 @@ steps:
     commands:
       - corepack enable
       - corepack install --global pnpm@11.24.0
-      - . /woodpecker/deploy.vault.env
+      - . /woodpecker/release.env
       - pnpm exec semantic-release
 
   slack-on-failure:
@@ -48,7 +51,7 @@ steps:
       - event: push
         status: [failure]
     commands:
-      - . /woodpecker/deploy.vault.env
+      - . /woodpecker/slack.env
       - /bin/sh ./.woodpecker/buildSlackNotify.sh failure
       
   slack-on-success: 
@@ -57,5 +60,5 @@ steps:
       - event: push
         status: [success]
     commands:
-      - . /woodpecker/deploy.vault.env
+      - . /woodpecker/slack.env
       - /bin/sh ./.woodpecker/buildSlackNotify.sh success
