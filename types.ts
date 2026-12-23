@@ -102,7 +102,7 @@ export interface PluginOptions extends PluginsCommonOptions {
      * Example:
      * 
      * ```typescript
-     * previewUrl: ({record, path}) => `https://my-bucket.s3.amazonaws.com/${path}`,
+     * previewUrl: ({ filePath }) => `https://my-bucket.s3.amazonaws.com/${filePath}`,
      * ```
      * 
      */ 
@@ -159,7 +159,6 @@ export interface PluginOptions extends PluginsCommonOptions {
       limit: string,
 
       /**
-       * !Not used now
        * Message shown to user when rate limit is reached
        */
       errorMessage: string,

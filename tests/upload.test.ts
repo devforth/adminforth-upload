@@ -324,6 +324,25 @@ describe('image generation', () => {
     }));
   });
 
+  it('returns the generated images when only a part of the variants fails, and fails the job when the adapter answers nothing', async () => {
+    const { callEndpoint, generate, plugin } = setupGeneration();
+    plugin.options.generation.countToGenerate = 2;
+    const runJob = async () => {
+      const { jobId } = await callEndpoint('create-image-generation-job', { prompt: 'a cat', attachFileIndexes: [], uploadedFilePaths: [] });
+      return vi.waitFor(async () => {
+        const { job } = await callEndpoint('get-image-generation-job-status', { jobId });
+        expect(job.status).not.toBe('in_progress');
+        return job;
+      });
+    };
+
+    generate.mockRejectedValueOnce(new Error('overloaded'));
+    expect(await runJob()).toEqual({ status: 'completed', images: ['https://ai/generated.png'], error: undefined });
+
+    generate.mockResolvedValue(undefined as any);
+    expect(await runJob()).toMatchObject({ status: 'failed', error: expect.stringContaining('Image generation failed') });
+  });
+
   it('rejects a path which was not issued to the user, so neither a URL nor a key of another file reaches the generator', async () => {
     const { callEndpoint, generate } = setupGeneration();
     const { filePath } = await callEndpoint('get_file_upload_url', {

@@ -283,7 +283,7 @@ export default class UploadPlugin extends AdminForthPlugin {
 
       })
     );
-    jobs.set(jobId, { status: "completed", images, error });
+    jobs.set(jobId, { status: "completed", images: images.filter(Boolean), error: images.some(Boolean) ? undefined : error });
     return { ok: true };
   };
 
@@ -744,7 +744,7 @@ export default class UploadPlugin extends AdminForthPlugin {
         const jobId = randomUUID();
         jobs.set(jobId, { status: "in_progress" });
 
-        this.generateImages(jobId, prompt, attachmentFiles, headers);
+        this.generateImages(jobId, prompt, attachmentFiles, headers).catch((e) => jobs.set(jobId, { status: 'failed', error: `Image generation failed: ${e.message}` }));
         setTimeout(() => jobs.delete(jobId), 1_800_000);
         setTimeout(() => {jobs.set(jobId, { status: "timeout" });}, 300_000);
 
