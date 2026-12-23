@@ -147,6 +147,9 @@ export default class UploadPlugin extends AdminForthPlugin {
           };
         }
 
+        if (!this.options.contentTypeByExtension?.[extension] && !EXTENSION_CONTENT_TYPES[extension]) {
+          return { error: `File extension "${originalExtension}" is not supported` };
+        }
         const safeContentType = this.resolveContentType(extension);
 
         let record = preloadedRecord;
@@ -617,8 +620,8 @@ export default class UploadPlugin extends AdminForthPlugin {
         const data = body as z.infer<typeof getFileUploadUrlBodySchema>;
         const { originalFilename, contentType, size, originalExtension, recordPk } = data;
 
-        if (!originalFilename || !originalExtension || !contentType) {
-          return { error: 'originalFilename, originalExtension and contentType are required' };
+        if (!originalFilename || !originalExtension) {
+          return { error: 'originalFilename and originalExtension are required' };
         }
 
         const { allowed, error, record } = await this.checkUploadAllowed(adminUser, recordPk);
@@ -1143,8 +1146,8 @@ export default class UploadPlugin extends AdminForthPlugin {
     uploadExtraParams?: Record<string, string>;
     pathColumnName: string;
   }> {
-    if (!filename || !contentType) {
-      throw new Error('filename and contentType are required');
+    if (!filename) {
+      throw new Error('filename is required');
     }
     if (!this.resourceConfig) {
       throw new Error('resourceConfig is not initialized yet');

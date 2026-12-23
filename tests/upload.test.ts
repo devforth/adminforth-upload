@@ -167,6 +167,19 @@ describe('get_file_upload_url', () => {
   });
 });
 
+describe('file types the browser or the plugin does not know', () => {
+  it('uploads a file without a browser content type and names an unknown extension instead of throwing', async () => {
+    const { callEndpoint, plugin, storageAdapter } = setup();
+    plugin.options.allowedFileExtensions = undefined;
+    plugin.options.contentTypeByExtension = { step: 'model/step' };
+    const file = { originalFilename: 'part', contentType: '', size: 500 };
+
+    expect(await callEndpoint('get_file_upload_url', { ...file, originalExtension: 'step' })).toMatchObject({ contentType: 'model/step' });
+    expect(await callEndpoint('get_file_upload_url', { ...file, originalExtension: 'dwg' })).toEqual({ error: 'File extension "dwg" is not supported' });
+    expect(storageAdapter.getUploadSignedUrl).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('server-side callers', () => {
   it('getFileUploadUrl without size (e.g. oauth avatars) is not limited, as before', async () => {
     const { plugin, storageAdapter } = setup();
