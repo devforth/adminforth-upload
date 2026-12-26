@@ -237,6 +237,12 @@ describe('cleanup marks', () => {
     expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledWith('photos/old.png');
   });
 
+  it('clearing a file with an empty text (e.g. an import) marks it for deletion', async () => {
+    const { storageAdapter, editRecord } = setup({ records: [{ id: '1', path: 'photos/old.png' }] });
+    await editRecord('1', { path: '' });
+    expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledWith('photos/old.png');
+  });
+
   it('deleting a record marks its file for deletion, as before', async () => {
     const { deleteRecord, storageAdapter } = setup({ records: [{ id: '1', path: 'photos/old.png' }] });
 
@@ -335,6 +341,16 @@ describe('image generation', () => {
     expect(generate).toHaveBeenCalledWith(expect.objectContaining({
       inputFiles: ['https://cdn/ref-1.png', 'https://storage/photos/cat.png?download'],
     }));
+  });
+
+  it('returns the source files of a record with the key 0', async () => {
+    const attachFiles = async ({ record }: any) => [`https://storage/${record.path}?download`];
+    const { callEndpoint } = setup({ records: [{ id: 0, path: 'photos/zero.png' }], generation: { attachFiles } });
+
+    expect(await callEndpoint('get_attachment_files', { recordId: 0 })).toEqual({ files: ['https://storage/photos/zero.png?download'] });
+    for (const recordId of [undefined, null, '']) {
+      expect(await callEndpoint('get_attachment_files', { recordId })).toEqual({ error: 'Missing recordId' });
+    }
   });
 
   it('returns the generated images when only a part of the variants fails, and fails the job when the adapter answers nothing', async () => {

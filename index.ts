@@ -478,7 +478,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     // add edit postSave hook to delete old file and remove tag from new file
     resourceConfig.hooks.edit.afterSave.push(async ({ updates, oldRecord }: { updates: any, oldRecord: any }) => {
 
-      if (updates[pathColumnName] || updates[pathColumnName] === null) {
+      if (updates[pathColumnName] !== undefined) {
         const oldValue = oldRecord?.[pathColumnName];
         const newValue = updates?.[pathColumnName];
 
@@ -799,7 +799,7 @@ export default class UploadPlugin extends AdminForthPlugin {
         const data = body as z.infer<typeof recordIdBodySchema>;
         const { recordId } = data;
 
-        if (!recordId) return { error: 'Missing recordId' };
+        if (recordId === undefined || recordId === null || recordId === '') return { error: 'Missing recordId' };
 
         // the files feed an image generation for this record, so it needs the upload permission on it
         const { allowed, error, record } = await this.checkUploadAllowed(adminUser, recordId);

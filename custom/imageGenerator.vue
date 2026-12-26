@@ -234,7 +234,7 @@ onMounted(async () => {
   prompt.value = compiledTemplate;
   
   const recordId = props.record[props.meta.recorPkFieldName];
-  if (!recordId) return;
+  if (recordId === undefined || recordId === null || recordId === '') return;
 
   try {
     const resp = await callAdminForthApi({
