@@ -230,7 +230,7 @@ onMounted(async () => {
   // if field is not present in props.record[field] then replace it with empty string and drop warning
   const { default: Handlebars } = await import('handlebars');
   const tpl = Handlebars.compile(template, { noEscape: true });
-  const compiledTemplate = tpl(props.record);
+  const compiledTemplate = tpl({ field: props.meta.pathColumnLabel, resource: props.meta.resourceLabel, ...props.record });
   prompt.value = compiledTemplate;
   
   const recordId = props.record[props.meta.recorPkFieldName];

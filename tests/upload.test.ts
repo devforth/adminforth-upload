@@ -154,6 +154,17 @@ describe('get_file_upload_url', () => {
     expect(storageAdapter.getUploadSignedUrl).toHaveBeenCalledWith('photos/cat.png', 'image/png', 1800, 500);
   });
 
+  it('gives an edit check of the record an empty newRecord', async () => {
+    const { callEndpoint } = setup({ records: [{ id: '1', owner_id: 'me' }] });
+    adminforthMock.interpretResource.mockImplementation(async (_user: any, _resource: any, { oldRecord, newRecord }: any) => (
+      { allowedActions: { edit: oldRecord.owner_id === 'me' && !('owner_id' in newRecord) } }
+    ));
+
+    expect(await callEndpoint('get_file_upload_url', {
+      originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500, recordPk: '1',
+    })).toMatchObject({ filePath: 'photos/cat.png' });
+  });
+
   it('keeps rejecting not allowed extensions and too big files', async () => {
     const { callEndpoint, storageAdapter } = setup();
 
@@ -237,9 +248,9 @@ describe('cleanup marks', () => {
     expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledWith('photos/old.png');
   });
 
-  it('clearing a file with an empty text (e.g. an import) marks it for deletion', async () => {
+  it.each(['', undefined])('clearing a file with %j (e.g. an import or an own hook) marks it for deletion', async (path) => {
     const { storageAdapter, editRecord } = setup({ records: [{ id: '1', path: 'photos/old.png' }] });
-    await editRecord('1', { path: '' });
+    await editRecord('1', { path });
     expect(storageAdapter.markKeyForDeletion).toHaveBeenCalledWith('photos/old.png');
   });
 
@@ -308,6 +319,11 @@ describe('get-file-download-url', () => {
 });
 
 describe('image generation', () => {
+  it('starts with the reserved variables in the prompt, and still names a column that does not exist', () => {
+    expect(() => setup({ generation: { generationPrompt: 'Photo for {{field}} of {{ resource }}, {{path}}' } })).not.toThrow();
+    expect(() => setup({ generation: { generationPrompt: 'Photo of {{model}}' } })).toThrow('Field "model" specified in generationPrompt not found');
+  });
+
   it('has no generation endpoints without the generation option, as their job crashed the process', () => {
     const { endpoints } = setup();
 

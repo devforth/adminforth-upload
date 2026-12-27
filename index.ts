@@ -478,7 +478,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     // add edit postSave hook to delete old file and remove tag from new file
     resourceConfig.hooks.edit.afterSave.push(async ({ updates, oldRecord }: { updates: any, oldRecord: any }) => {
 
-      if (updates[pathColumnName] !== undefined) {
+      if (pathColumnName in updates) {
         const oldValue = oldRecord?.[pathColumnName];
         const newValue = updates?.[pathColumnName];
 
@@ -524,6 +524,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       if (matches) {
         matches.forEach((match) => {
           const field = match.replace(/{{|}}/g, '').trim();
+          if (['field', 'resource'].includes(field) && !resourceConfig.columns.some((column: any) => column.name === field)) return;
           if (!resourceConfig.columns.find((column: any) => column.name === field)) {
             const similar = suggestIfTypo(resourceConfig.columns.map((column: any) => column.name), field);
             throw new Error(`Field "${field}" specified in generationPrompt not found in resource "${resourceConfig.label}". ${similar ? `Did you mean "${similar}"?` : ''}`);
@@ -580,7 +581,8 @@ export default class UploadPlugin extends AdminForthPlugin {
     const { allowedActions } = await interpretResource(
       adminUser,
       this.resourceConfig,
-      { oldRecord: record, pk: recordPk },
+      // an edit check may read newRecord, no field is changed here
+      { oldRecord: record, newRecord: {}, pk: recordPk },
       ActionCheckSource.EditRequest,
       this.adminforth
     );

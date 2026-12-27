@@ -133,7 +133,7 @@ export interface PluginOptions extends PluginsCommonOptions {
      * so they should be present in the form.
      * 
      * Reserved variables:
-     * - {{field}} - label of resource
+     * - {{field}} - label of column
      * - {{resource}} - label of resource
      */
     generationPrompt?: string,
