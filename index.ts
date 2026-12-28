@@ -213,10 +213,13 @@ export default class UploadPlugin extends AdminForthPlugin {
     return [String(value)];
   }
 
+  private storesListOfPaths(): boolean {
+    return !!this.resourceConfig.columns.find((column: any) => column.name === this.options.pathColumnName).isArray?.enabled;
+  }
+
   // an isArray path column keeps a list of paths, so the new file is added to the existing ones
   private pathColumnValue(filePath: string, existingPaths: string[] = []): string | string[] {
-    const pathColumn = this.resourceConfig.columns.find((column: any) => column.name === this.options.pathColumnName);
-    return pathColumn.isArray?.enabled ? [...existingPaths, filePath] : filePath;
+    return this.storesListOfPaths() ? [...existingPaths, filePath] : filePath;
   }
 
   public markKeyForNotDeletion(filePath: string) {
@@ -231,6 +234,22 @@ export default class UploadPlugin extends AdminForthPlugin {
   // LIKE is a substring match, so a false hit only leaves the file in storage
   private async isKeyInUse(filePath: string) {
     return await this.adminforth.resource(this.resourceConfig.resourceId).count(Filters.LIKE(this.options.pathColumnName, filePath)) > 0;
+  }
+
+  private async isFileVisible(filePath: string, adminUser: AdminUser): Promise<boolean> {
+    const { pathColumnName } = this.options;
+    const resource = this.adminforth.resource(this.resourceConfig.resourceId);
+    let filter: any = Filters.EQ(pathColumnName, filePath);
+    if (this.storesListOfPaths()) {
+      const pkNames = this.resourceConfig.columns.filter((column: any) => column.primaryKey).map((column: any) => column.name);
+      // SQL databases do not find one path in a stored list with EQ. LIKE finds similar paths too, so the exact one is picked here
+      // shortcut: 100 records with a similar path are checked, raise it when a file is refused because more records match
+      const similar = await resource.list(Filters.LIKE(pathColumnName, filePath), 100, 0, [], [...pkNames, pathColumnName]);
+      const owners = similar.filter((record) => this.normalizePaths(record[pathColumnName]).includes(filePath));
+      if (!owners.length) return false;
+      filter = Filters.OR(owners.map((record) => Filters.AND(pkNames.map((name) => Filters.EQ(name, record[name])))));
+    }
+    return !!await resource.asUser(adminUser).get(filter).catch(() => null);
   }
 
   private async getAttachFiles(record: any, adminUser: AdminUser): Promise<string[]> {
@@ -658,11 +677,7 @@ export default class UploadPlugin extends AdminForthPlugin {
         }
         // the path comes from the client, so it is signed only when a record the user can see stores it,
         // otherwise any key in the bucket could be downloaded by guessing its path
-        const record = await this.adminforth.resource(this.resourceConfig.resourceId)
-          .asUser(adminUser)
-          .get(Filters.EQ(this.options.pathColumnName, filePath))
-          .catch(() => null);
-        if (!record) {
+        if (!await this.isFileVisible(filePath, adminUser)) {
           response.setStatus(403);
           return { error: 'You do not have permission to download this file' };
         }

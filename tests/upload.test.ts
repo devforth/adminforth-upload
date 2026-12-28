@@ -22,6 +22,8 @@ const adminforthMock = vi.hoisted(() => {
   const Filters = {
     EQ: (field: string, value: any) => ({ field, operator: 'eq', value }),
     LIKE: (field: string, value: any) => ({ field, operator: 'like', value }),
+    AND: (subFilters: any[]) => ({ operator: 'and', subFilters }),
+    OR: (subFilters: any[]) => ({ operator: 'or', subFilters }),
   };
 
   return {
@@ -51,16 +53,22 @@ function createStorageAdapter() {
 
 const ADMIN_USER = { pk: 'user-1', username: 'admin', dbUser: {} };
 
-function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any } = {}) {
+function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any, visible = (_record: any) => true } = {}) {
   const storageAdapter = createStorageAdapter();
   // the hooks get records from core, the tests only keep them in memory
-  const get = async (filter: any) => {
-    const { field, value } = Array.isArray(filter) ? filter[0] : filter;
-    return resource.records.find((r) => r[field] === value) ?? null;
+  // EQ never finds one path in a stored list, as in SQL databases. LIKE is a substring match, for an array column too
+  const matches = (r: any, filter: any): boolean => {
+    if (Array.isArray(filter)) return filter.every((f) => matches(r, f));
+    const { field, operator, value, subFilters } = filter;
+    if (operator === 'and') return subFilters.every((f: any) => matches(r, f));
+    if (operator === 'or') return subFilters.some((f: any) => matches(r, f));
+    return operator === 'like' ? String(r[field] ?? '').includes(value) : r[field] === value;
   };
-  // LIKE is a substring match, for an array column too
-  const count = async ({ field, value }: any) => resource.records.filter((r) => String(r[field] ?? '').includes(value)).length;
-  const resource = { records, get, count, asUser: () => ({ get }) };
+  const get = async (filter: any) => resource.records.find((r) => matches(r, filter)) ?? null;
+  const list = async (filter: any, limit: number) => resource.records.filter((r) => matches(r, filter)).slice(0, limit);
+  const count = async (filter: any) => resource.records.filter((r) => matches(r, filter)).length;
+  const getVisible = async (filter: any) => resource.records.find((r) => visible(r) && matches(r, filter)) ?? null;
+  const resource = { records, get, list, count, asUser: () => ({ get: getVisible }) };
   const resourceConfig: any = {
     resourceId: 'photos',
     label: 'Photos',
@@ -315,6 +323,39 @@ describe('get-file-download-url', () => {
 
     expect(await callEndpoint('get-file-download-url', { filePath: 'photos/old.png' }))
       .toEqual({ error: 'You do not have permission to download this file' });
+  });
+
+  describe('of a column with several files', () => {
+    const DENIED = { error: 'You do not have permission to download this file' };
+
+    it('signs every file of the list', async () => {
+      const { callEndpoint } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png', 'photos/b.png'] }] });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual({ url: 'https://storage/photos/a.png?download' });
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/b.png' })).toEqual({ url: 'https://storage/photos/b.png?download' });
+    });
+
+    it('finds the file when a record with a similar path goes first', async () => {
+      const records = [{ id: '1', path: ['old/photos/a.png'] }, { id: '2', path: ['photos/a.png'] }];
+      const { callEndpoint } = setup({ isArray: true, records, visible: (r) => r.id === '2' });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual({ url: 'https://storage/photos/a.png?download' });
+    });
+
+    it('does not sign a path that is only a part of a stored one', async () => {
+      const { callEndpoint, storageAdapter } = setup({ isArray: true, records: [{ id: '1', path: ['old/photos/a.png'] }] });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual(DENIED);
+      expect(storageAdapter.getDownloadUrl).not.toHaveBeenCalled();
+    });
+
+    it('does not sign a file of a record the user can not see', async () => {
+      const records = [{ id: '1', path: ['old/photos/a.png'] }, { id: '2', path: ['photos/a.png'] }];
+      const { callEndpoint, storageAdapter } = setup({ isArray: true, records, visible: (r) => r.id === '1' });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual(DENIED);
+      expect(storageAdapter.getDownloadUrl).not.toHaveBeenCalled();
+    });
   });
 });
 
