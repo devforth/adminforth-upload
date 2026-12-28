@@ -187,7 +187,7 @@ describe('server-side callers', () => {
 
   it('uploadFromBufferToNewRecord signs the exact buffer size', async () => {
     const { plugin, storageAdapter } = setup();
-    plugin.adminforth.createResourceRecord = vi.fn(async ({ record }: any) => ({ createdRecord: { id: 'new', ...record } }));
+    plugin.adminforth.resource().asSystem = () => ({ create: async (record: any) => ({ ok: true, createdRecord: { id: 'new', ...record } }) });
     const fetchMock = vi.fn(async () => ({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 

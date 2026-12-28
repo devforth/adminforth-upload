@@ -23,13 +23,13 @@
             class="af-preview-download"
             :class="[buttonBaseStyles, buttonVariantStyles.secondary]"
           >
-            <IconDownload class="w-4 h-4 text-lightInputIconColor dark:text-darkInputIconColor" aria-hidden="true" />
+            <IconDownload class="w-4 h-4 text-text-muted" aria-hidden="true" />
             {{ $t('Download file') }}
           </a>
         </template>
       </div>
     </template>
-    <span v-else class="text-lightInputPlaceholderText dark:text-darkInputPlaceholderText">
+    <span v-else class="text-text-faint">
       {{ t('No image') }}
     </span>
     

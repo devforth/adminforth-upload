@@ -202,13 +202,13 @@ export type UploadFromBufferParams = {
 
   /**
    * Authenticated admin user on whose behalf the record is created.
-   * Passed through to AdminForth createResourceRecord hooks.
+   * Passed through to the create hooks of the resource.
    */
   adminUser: AdminUser;
 
   /**
-   * Optional HTTP context (headers, IP, etc.) forwarded to AdminForth
-   * createResourceRecord hooks. Needed to execute hooks on creation resource record for the upload.
+   * Optional HTTP context (headers, IP, etc.) forwarded to the create hooks
+   * of the resource.
    */
   extra?: HttpExtra;
 

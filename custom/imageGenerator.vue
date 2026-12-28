@@ -22,13 +22,13 @@
         <div class="group relative" v-for="(file, key) in requestAttachmentFiles" :key="key">
           <img
             :src="file.url"
-            class="w-14 h-14 object-cover rounded-default cursor-zoom-in border border-lightFormBorder hover:border-lightPrimary dark:border-darkFormBorder dark:hover:border-darkPrimary transition-colors"
+            class="w-14 h-14 object-cover rounded-default cursor-zoom-in border border-border hover:border-primary transition-colors"
             :alt="`Attachment ${key + 1}`"
             @click="zoomImage(file.url)"
           />
           <button
             type="button"
-            class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute -top-2 -end-2 flex items-center justify-center w-5 h-5 rounded-full border-2 border-lightDialogBackgorund bg-lightButtonsBackground text-lightButtonsText dark:border-darkDialogBackgorund dark:bg-darkButtonsBackground dark:text-darkButtonsText transition-opacity"
+            class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute -top-2 -inset-e-2 flex items-center justify-center w-5 h-5 rounded-full border-2 border-surface bg-button text-on-button transition-opacity"
             :aria-label="$t('Remove file')"
             :title="$t('Remove file')"
             @click="removeFileFromList(key)"
@@ -41,7 +41,7 @@
           v-if="!uploading"
           type="button"
           :disabled="requestAttachmentFiles.length >= 1"
-          class="flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-default border border-dashed border-lightDropzoneBorder bg-lightDropzoneBackground text-lightDropzoneIcon hover:border-lightDropzoneBorderHover hover:bg-lightDropzoneBackgroundHover dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground dark:text-darkDropzoneIcon dark:hover:border-darkDropzoneBorderHover dark:hover:bg-darkDropzoneBackgroundHover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+          class="flex flex-col items-center justify-center gap-1 w-14 h-14 rounded-default border border-dashed border-border-control bg-page text-text-muted hover:border-border-control-hover hover:bg-surface-hover disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
           :aria-label="$t('Add image')"
           @click="fileInput?.click()"
         >
@@ -52,12 +52,12 @@
       </div>
 
       <div class="grid grid-cols-[1fr_32px_1fr] sm:grid-cols-[1fr_52px_1fr]">
-        <span class="pb-2 text-xs sm:text-sm font-medium text-lightInputIconColor dark:text-darkInputIconColor">{{ $t('Original image') }}</span>
+        <span class="pb-2 text-xs sm:text-sm font-medium text-text-muted">{{ $t('Original image') }}</span>
         <div></div>
-        <span class="pb-2 text-xs sm:text-sm font-medium text-lightInputIconColor dark:text-darkInputIconColor">{{ $t('Generated image') }}</span>
+        <span class="pb-2 text-xs sm:text-sm font-medium text-text-muted">{{ $t('Generated image') }}</span>
 
         <div
-          class="aspect-[4/3] flex items-center justify-center overflow-hidden rounded-lg border border-lightFormBorder bg-lightFormHeading dark:border-darkFormBorder dark:bg-darkFormHeading"
+          class="aspect-4/3 flex items-center justify-center overflow-hidden rounded-lg border border-border bg-surface-subtle"
           :class="requestAttachmentFiles.length ? 'cursor-zoom-in' : ''"
           @click="requestAttachmentFiles.length && zoomImage(requestAttachmentFiles[0].url)"
         >
@@ -66,14 +66,14 @@
             :src="requestAttachmentFiles[0].url"
             class="w-full h-full object-cover"
           />
-          <span v-else class="px-2 text-center text-xs sm:text-sm text-lightInputPlaceholderText dark:text-darkInputPlaceholderText">{{ $t('No image') }}</span>
+          <span v-else class="px-2 text-center text-xs sm:text-sm text-text-faint">{{ $t('No image') }}</span>
         </div>
 
         <div class="flex items-center justify-center">
-          <IconArrowRight class="w-5 h-5 text-lightInputIconColor dark:text-darkInputIconColor" aria-hidden="true" />
+          <IconArrowRight class="w-5 h-5 text-text-muted" aria-hidden="true" />
         </div>
 
-        <div class="relative aspect-[4/3] overflow-hidden rounded-lg">
+        <div class="relative aspect-4/3 overflow-hidden rounded-lg">
           <img
             v-if="images.length"
             :src="images[activeIndex]"
@@ -81,17 +81,17 @@
             :alt="`Generated image ${activeIndex + 1}`"
             @click="zoomImage(images[activeIndex])"
           />
-          <div v-else class="w-full h-full flex items-center justify-center rounded-lg border border-dashed border-lightDropzoneBorder bg-lightDropzoneBackground dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground">
-            <span v-if="!loading" class="px-2 text-center text-xs sm:text-sm text-lightInputPlaceholderText dark:text-darkInputPlaceholderText">{{ $t('Your generated image will appear here') }}</span>
+          <div v-else class="w-full h-full flex items-center justify-center rounded-lg border border-dashed border-border-control bg-page">
+            <span v-if="!loading" class="px-2 text-center text-xs sm:text-sm text-text-faint">{{ $t('Your generated image will appear here') }}</span>
           </div>
 
           <div
             v-if="loading"
-            class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-lightDialogBackgorund/80 backdrop-blur-sm dark:bg-darkDialogBackgorund/80"
+            class="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-surface/80 backdrop-blur-xs"
           >
             <Spinner class="w-8 h-8" />
             <template v-if="loadingTimer !== null">
-              <span v-if="!historicalAverage" class="text-sm font-medium text-lightDialogHeaderText dark:text-darkDialogHeaderText">
+              <span v-if="!historicalAverage" class="text-sm font-medium text-text">
                 {{ formatTime(loadingTimer) }} {{ $t('passed...') }}
               </span>
               <div v-else class="w-48 max-w-full">
@@ -106,8 +106,8 @@
             </template>
           </div>
 
-          <div v-if="errorMessage" class="absolute inset-0 flex items-center justify-center bg-lightDialogBackgorund/80 dark:bg-darkDialogBackgorund/80">
-            <p class="px-4 text-center text-sm font-medium text-lightDanger dark:text-darkDanger">{{ errorMessage }}</p>
+          <div v-if="errorMessage" class="absolute inset-0 flex items-center justify-center bg-surface/80">
+            <p class="px-4 text-center text-sm font-medium text-danger">{{ errorMessage }}</p>
           </div>
         </div>
 
@@ -123,7 +123,7 @@
           >
             <IconChevronLeft />
           </Button>
-          <span v-if="images.length" class="min-w-10 text-center text-xs tabular-nums text-lightInputIconColor dark:text-darkInputIconColor">
+          <span v-if="images.length" class="min-w-10 text-center text-xs tabular-nums text-text-muted">
             {{ activeIndex + 1 }} / {{ images.length }}
           </span>
           <Button
@@ -144,7 +144,7 @@
 
   <div
     v-if="zoomedImage"
-    class="fixed inset-0 z-[100] flex items-center justify-center bg-black/90 cursor-zoom-out"
+    class="fixed inset-0 z-100 flex items-center justify-center bg-black/90 cursor-zoom-out"
     @click="closeZoom"
   >
     <img

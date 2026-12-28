@@ -23,25 +23,25 @@
       </div>
 
       <label :for="inputId" 
-        class="af-uploader flex flex-col items-center justify-center w-full min-h-32 px-3 py-5 border border-dashed rounded-lg cursor-pointer transition-colors hover:bg-lightDropzoneBackgroundHover hover:border-lightDropzoneBorderHover dark:hover:bg-darkDropzoneBackgroundHover dark:hover:border-darkDropzoneBorderHover"
+        class="af-uploader flex flex-col items-center justify-center w-full min-h-32 px-3 py-5 border border-dashed rounded-lg cursor-pointer transition-colors hover:bg-surface-hover hover:border-border-control-hover"
         @dragover.prevent="() => dragging = true"
         @dragleave.prevent="() => dragging = false"
         @drop.prevent="onFileChange"  
         :class="dragging
-          ? 'border-lightDropzoneBorderDragging bg-lightDropzoneBackgroundDragging dark:border-darkDropzoneBorderDragging dark:bg-darkDropzoneBackgroundDragging'
-          : 'border-lightDropzoneBorder bg-lightDropzoneBackground dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground'"
+          ? 'border-primary bg-primary-soft'
+          : 'border-border-control bg-page'"
       >
           <img v-if="typeof imgPreview === 'string' && imgPreview" :src="imgPreview" class="af-uploader-preview max-w-full h-40 mb-3 rounded-default object-contain" />
 
-          <span v-else class="flex items-center justify-center w-9 h-9 mb-3 rounded-lg border border-lightDropzoneBorder bg-lightDropzoneBackgroundHover text-lightDropzoneIcon dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackgroundHover dark:text-darkDropzoneIcon">
+          <span v-else class="flex items-center justify-center w-9 h-9 mb-3 rounded-lg border border-border-control bg-surface-hover text-text-muted">
             <IconCloudUpload class="w-5 h-5" />
           </span>
 
           <template v-if="!uploaded">
-            <p class="mb-2 text-sm text-lightDropzoneText dark:text-darkDropzoneText">
-              <span class="font-medium text-lightPrimary dark:text-darkPrimary">{{ $t('Click to upload') }}</span> {{ $t('or drag and drop') }}
+            <p class="mb-2 text-sm text-text-muted">
+              <span class="font-medium text-primary">{{ $t('Click to upload') }}</span> {{ $t('or drag and drop') }}
             </p>
-            <p class="text-xs text-lightDropzoneText dark:text-darkDropzoneText">
+            <p class="text-xs text-text-muted">
               {{ allowedExtensionsLabel }} {{ meta.maxFileSize ? $t(`(up to {size})`, { size: humanifySize(meta.maxFileSize) }) : '' }}
             </p>
           </template>
@@ -54,9 +54,9 @@
             />
           </div>
 
-          <div v-else-if="uploaded" class="flex items-center justify-center gap-2 text-sm text-lightDropzoneText dark:text-darkDropzoneText">
-            <IconCircleCheck class="w-4 h-4 text-lightSuccess dark:text-darkSuccess" aria-hidden="true" />
-            <span class="text-lightSuccess dark:text-darkSuccess">{{ $t('File uploaded') }}</span>
+          <div v-else-if="uploaded" class="flex items-center justify-center gap-2 text-sm text-text-muted">
+            <IconCircleCheck class="w-4 h-4 text-success" aria-hidden="true" />
+            <span class="text-success">{{ $t('File uploaded') }}</span>
             <span v-if="uploadedSize" class="text-xs">{{ humanifySize(uploadedSize) }}</span>
             <Button type="button" variant="ghost" size="sm" class="af-uploader-clear" @click.stop.prevent="clear">
               <IconX class="w-3.5 h-3.5" aria-hidden="true" />
