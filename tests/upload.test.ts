@@ -174,6 +174,19 @@ describe('get_file_upload_url', () => {
     expect(storageAdapter.getUploadSignedUrl).toHaveBeenCalledWith('photos/cat.png', 'image/png', 1800, 500);
   });
 
+  it('keeps the file of a saved record when the same path gets a new upload', async () => {
+    const body = { originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500 };
+    const free = setup({ records: [{ id: 1, path: 'photos/dog.png' }] });
+    await free.callEndpoint('get_file_upload_url', body);
+    expect(free.storageAdapter.markKeyForNotDeletion).not.toHaveBeenCalled();
+
+    const stored = setup({ records: [{ id: 1, path: 'photos/cat.png' }] });
+    stored.storageAdapter.markKeyForNotDeletion.mockRejectedValueOnce(new Error('no such file'));
+    const result = await stored.callEndpoint('get_file_upload_url', body);
+    expect(stored.storageAdapter.markKeyForNotDeletion).toHaveBeenCalledWith('photos/cat.png');
+    expect(result.uploadUrl).toBe('https://storage/photos/cat.png?signed');
+  });
+
   it('takes the content type from the extension, not from the client', async () => {
     const { callEndpoint, storageAdapter } = setup();
 

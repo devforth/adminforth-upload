@@ -183,6 +183,10 @@ export default class UploadPlugin extends AdminForthPlugin {
         // the URL is bound to the declared size, so the client can't declare a small file and upload a bigger one;
         // server-side callers may pass no size, their uploads are not limited as before
         const { uploadUrl, uploadExtraParams } = await this.options.storageAdapter.getUploadSignedUrl(filePath, safeContentType, 1800, size ?? undefined);
+        // a saved record can already use this path, its file must stay also when the mark of the first save is missing
+        if (await this.storesOneOf([filePath])) {
+          await this.markKeyForNotDeletion(filePath).catch((e) => console.error(`Error marking ${filePath} as used`, e));
+        }
         let previewUrl;
         if (this.options.preview?.previewUrl) {
           previewUrl = this.options.preview.previewUrl({ filePath });
