@@ -98,8 +98,7 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
 const jobs = new Map();
 // a form can stay open for long after the upload; the storage adapters delete a file no record uses after a day or later
 const ISSUED_PATH_TTL_MS = 24 * 60 * 60 * 1000;
-// shortcut: in memory like `jobs`, so with several app instances a save or a generation has to reach the instance which issued the upload URL,
-// and a restart forgets the files uploaded but not saved yet; upgrade to a shared key-value adapter then
+// shortcut: in memory like `jobs`, so with several app instances a generation has to reach the instance which issued the upload URL; upgrade to a shared key-value adapter then
 const issuedFilePaths = new Map<string, any>(); // file path -> pk of the user it was issued to
 // shortcut: in memory as well, so with several app instances the commit has to reach the instance which ran getUploadUrl; upgrade to an HMAC commit token returned by getUploadUrl then
 const uncommittedUploadPaths = new Set<string>();
@@ -260,6 +259,30 @@ export default class UploadPlugin extends AdminForthPlugin {
       filter = Filters.OR(owners.map((record) => Filters.AND(pkNames.map((name) => Filters.EQ(name, record[name])))));
     }
     return !!await resource.asUser(adminUser).get(filter).catch(() => null);
+  }
+
+  private async storesOneOf(paths: string[]): Promise<boolean> {
+    const { pathColumnName } = this.options;
+    const resource = this.adminforth.resource(this.resourceConfig.resourceId);
+    if (!this.storesListOfPaths()) return await resource.count(Filters.IN(pathColumnName, paths)) > 0;
+    // shortcut: 100 similar paths are compared, more count as stored
+    const similar = await resource.list(Filters.OR(paths.map((path) => Filters.LIKE(pathColumnName, path))), 100);
+    return similar.length === 100 || similar.some((record) => this.normalizePaths(record[pathColumnName]).some((path) => paths.includes(path)));
+  }
+
+  /** False when a record the user does not see may have this file. */
+  private async isFreeFile(filePath: string, adminUser: AdminUser): Promise<boolean> {
+    const parts = filePath.split('/').filter(Boolean);
+    // stored paths are compared as text, which needs a path in its plain form
+    if (parts.some((part) => part === '.' || part === '..') || JSON.stringify(filePath) !== `"${filePath}"`) return false;
+    const tails = filePath.startsWith('/') ? parts.map((_, i) => parts.slice(i).join('/')) : [parts.join('/')];
+    const sameFile = [filePath, ...tails.flatMap((tail) => [tail, `/${tail}`, `./${tail}`])];
+    for (const plugin of this.adminforth.activatedPlugins as any[]) {
+      // stored is asked before visible: the row of an import stored in between is visible then
+      if (plugin.constructor.name === 'UploadPlugin' && await plugin.storesOneOf(sameFile)
+        && !await plugin.isFileVisible(filePath, adminUser) && !await plugin.options.storageAdapter.objectCanBeAccesedPublicly()) return false;
+    }
+    return true;
   }
 
   private async getAttachFiles(record: any, adminUser: AdminUser): Promise<string[]> {
@@ -437,7 +460,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     // ** HOOKS FOR CREATE AND EDIT **//
 
     // the path comes from the client, and the plugin signs and deletes whatever a record stores,
-    // so a user can save only a file uploaded by them or one they already see
+    // so a user can not save a file of a record they do not see
     const checkNewPaths = async (value: any, oldValue: any, adminUser: AdminUser | undefined, extra: any) => {
       // a system write has no user, and an approved change was checked for its author when it was requested
       if (!adminUser || extra?.adminforth_plugin_crud_approve?.callingFromApprovalPlugin) return { ok: true };
@@ -445,14 +468,19 @@ export default class UploadPlugin extends AdminForthPlugin {
       // getUploadUrl does not know the user, so its paths are taken from anyone
       for (const p of this.normalizePaths(value)) {
         if (oldPaths.includes(p) || issuedFilePaths.get(p) === adminUser.pk || uncommittedUploadPaths.has(p)) continue;
-        if (await this.isFileVisible(p, adminUser)) continue;
+        // no record has a file whose upload is unknown here: a restart, another app instance, another user of the same text
+        if (await this.isFileVisible(p, adminUser) || await this.isFreeFile(p, adminUser)) continue;
         return { ok: false, error: 'You can save only files you uploaded' };
       }
       return { ok: true };
     };
     // first, to check the value of the client and not a path set by a hook of the app
-    resourceConfig.hooks.create.beforeSave.unshift(({ record, adminUser, extra }: any) =>
-      checkNewPaths(record[pathColumnName], null, adminUser, extra));
+    resourceConfig.hooks.create.beforeSave.unshift(async ({ record, adminUser, extra }: any) => {
+      const { suggestOnCreate } = resourceConfig.columns[pathColumnIndex] as any;
+      // the form sends the default file as a value of the user
+      const suggested = typeof suggestOnCreate === 'function' ? await suggestOnCreate({ adminUser }) : suggestOnCreate;
+      return checkNewPaths(record[pathColumnName], suggested, adminUser, extra);
+    });
     resourceConfig.hooks.edit.beforeSave.unshift(({ updates, oldRecord, adminUser, extra }: any) =>
       checkNewPaths(updates[pathColumnName], oldRecord[pathColumnName], adminUser, extra));
 

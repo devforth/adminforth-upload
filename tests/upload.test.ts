@@ -22,6 +22,7 @@ const adminforthMock = vi.hoisted(() => {
   const Filters = {
     EQ: (field: string, value: any) => ({ field, operator: 'eq', value }),
     LIKE: (field: string, value: any) => ({ field, operator: 'like', value }),
+    IN: (field: string, value: any[]) => ({ field, operator: 'in', value }),
     AND: (subFilters: any[]) => ({ operator: 'and', subFilters }),
     OR: (subFilters: any[]) => ({ operator: 'or', subFilters }),
   };
@@ -48,6 +49,7 @@ function createStorageAdapter() {
     markKeyForDeletion: vi.fn(async () => {}),
     markKeyForNotDeletion: vi.fn(async () => {}),
     setupLifecycle: vi.fn(async () => {}),
+    objectCanBeAccesedPublicly: vi.fn(async () => false),
   };
 }
 
@@ -62,6 +64,7 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
     const { field, operator, value, subFilters } = filter;
     if (operator === 'and') return subFilters.every((f: any) => matches(r, f));
     if (operator === 'or') return subFilters.some((f: any) => matches(r, f));
+    if (operator === 'in') return value.includes(r[field]);
     return operator === 'like' ? String(r[field] ?? '').includes(value) : r[field] === value;
   };
   const get = async (filter: any) => resource.records.find((r) => matches(r, filter)) ?? null;
@@ -89,7 +92,7 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
       list: { afterDatasourceResponse: [] },
     },
   };
-  const adminforth: any = { resource: () => resource };
+  const adminforth: any = { resource: () => resource, activatedPlugins: [] };
   const plugin: any = new UploadPlugin({
     pathColumnName: 'path',
     storageAdapter,
@@ -98,6 +101,7 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
     filePath: ({ originalFilename, originalExtension }: any) => `photos/${originalFilename}.${originalExtension}`,
     generation,
   } as any);
+  adminforth.activatedPlugins.push(plugin);
   plugin.modifyResourceConfig(adminforth, resourceConfig);
   plugin.validateConfigAfterDiscover(adminforth, resourceConfig);
 
@@ -147,7 +151,7 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
     return { createdRecord: record };
   };
 
-  return { plugin, storageAdapter, resource, endpoints, callEndpoint, editRecord, deleteRecord, createRecord };
+  return { plugin, storageAdapter, resource, resourceConfig, adminforth, endpoints, callEndpoint, editRecord, deleteRecord, createRecord };
 }
 
 beforeEach(() => {
@@ -551,21 +555,68 @@ describe('saving a path', () => {
     expect(resource.records[1].path).toBe('photos/own.png');
   });
 
-  it('refuses a key of the bucket no record of the resource stores', async () => {
-    const { createRecord } = setup();
-
-    expect(await createRecord({ id: '1', path: 'other-app/backup.sql' }, ADMIN_USER)).toEqual(REFUSED);
-  });
-
-  it('refuses a path issued to another user', async () => {
-    const { callEndpoint, createRecord } = setup();
-    const path = await upload(callEndpoint, 'of-another-user', { ...ADMIN_USER, pk: 'user-2' });
+  it.each([
+    './photos/secret.png', '/photos/secret.png', '/srv/files/photos/secret.png', 'photos//secret.png', 'photos/x/../secret.png',
+    '../files/photos/secret.png', 'x://../photos/secret.png', 'photos\\secret.png',
+  ])('refuses the other form %s of such a path', async (path) => {
+    const { createRecord } = setup({ records: [VICTIM], visible: () => false });
 
     expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual(REFUSED);
   });
 
-  it('array column: refuses the list when one of its new paths is not of the user', async () => {
-    const { callEndpoint, editRecord } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }] });
+  it.each([true, false])('a file which only another upload column stores: saved only when visible there (%s)', async (isVisible) => {
+    const { createRecord, adminforth } = setup();
+    const path = 'documents/secret.pdf';
+    adminforth.activatedPlugins.push({
+      constructor: { name: 'UploadPlugin' }, storesOneOf: async (paths: string[]) => paths.includes(path), isFileVisible: async () => isVisible, options: { storageAdapter: createStorageAdapter() },
+    });
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual(isVisible ? { createdRecord: { id: '1', path } } : REFUSED);
+  });
+
+  it('saves the picture of the next row of an import, which the row before has just stored', async () => {
+    let asked = 0;
+    const { createRecord } = setup({ records: [VICTIM], visible: () => asked++ > 0 });
+
+    expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path: VICTIM.path } });
+  });
+
+  it.each([false, true])('saves a new file whose name is a part of a stored one, array column: %s', async (isArray) => {
+    const value = (path: string) => (isArray ? [path] : path);
+    const { createRecord } = setup({ isArray, records: [{ ...VICTIM, path: value('photos/my-logo.png') }], visible: () => false });
+
+    expect(await createRecord({ id: '1', path: value('logo.png') }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path: value('logo.png') } });
+  });
+
+  it.each(['photos/after-a-restart.png', 'photos/Фото 1 (2).png', '/photos/a.png', 'photos//a.png', 'https://old-server.com/photos/a.png'])('saves the new file %s, although this process did not issue its path', async (path) => {
+    const { createRecord } = setup({ records: [VICTIM], visible: () => false });
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path } });
+  });
+
+  it('saves a file which another user has just uploaded into the same text', async () => {
+    const { callEndpoint, createRecord } = setup();
+    const path = await upload(callEndpoint, 'of-another-user', { ...ADMIN_USER, pk: 'user-2' });
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path } });
+  });
+
+  it('saves a public file of the same resource, e.g. the picture of a cloned article', async () => {
+    const { createRecord, storageAdapter } = setup({ records: [VICTIM], visible: () => false });
+    storageAdapter.objectCanBeAccesedPublicly.mockResolvedValue(true);
+
+    expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path: VICTIM.path } });
+  });
+
+  it.each([VICTIM.path, async () => VICTIM.path])('saves the default file of the create form, which hidden records have too', async (suggestOnCreate) => {
+    const { createRecord, resourceConfig } = setup({ records: [VICTIM], visible: () => false });
+    resourceConfig.columns[1].suggestOnCreate = suggestOnCreate;
+
+    expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path: VICTIM.path } });
+  });
+
+  it('array column: refuses the list when one of its new paths is of a hidden record', async () => {
+    const { callEndpoint, editRecord } = setup({ isArray: true, records: [{ ...VICTIM, path: [VICTIM.path] }, { id: '1', path: ['photos/a.png'] }], visible: (r) => r.id !== 'hidden' });
     const path = await upload(callEndpoint, 'array-refused');
 
     expect(await editRecord('1', { path: ['photos/a.png', path, VICTIM.path] }, ADMIN_USER)).toEqual(REFUSED);
@@ -588,16 +639,6 @@ describe('saving a path', () => {
 
     expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path } });
     expect(await createRecord({ id: '2', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '2', path } });
-  });
-
-  it('forgets an uploaded file which was not saved in a day', async () => {
-    vi.useFakeTimers();
-    const { callEndpoint, createRecord } = setup();
-    const path = await upload(callEndpoint, 'forgotten');
-
-    vi.advanceTimersByTime(25 * HOUR);
-
-    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual(REFUSED);
   });
 
   it('saves a path of getUploadUrl, as custom create and edit components do', async () => {
@@ -647,7 +688,7 @@ describe('saving a path', () => {
       requests.push(record);
       return { ok: false, error: 'Sent for approval' };
     };
-    const { callEndpoint, createRecord } = setup({ appBeforeSave: [requestApproval] });
+    const { callEndpoint, createRecord } = setup({ appBeforeSave: [requestApproval], records: [VICTIM], visible: () => false });
     const path = await upload(callEndpoint, 'approval');
 
     expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual(REFUSED);
