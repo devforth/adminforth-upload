@@ -96,10 +96,20 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   otf: 'font/otf',
 };
 const jobs = new Map();
-// shortcut: in memory like `jobs`, so with several app instances a generation has to reach the instance which issued the upload URL
+// a form can stay open for long after the upload; the storage adapters delete a file no record uses after a day or later
+const ISSUED_PATH_TTL_MS = 24 * 60 * 60 * 1000;
+// shortcut: in memory like `jobs`, so with several app instances a save or a generation has to reach the instance which issued the upload URL,
+// and a restart forgets the files uploaded but not saved yet; upgrade to a shared key-value adapter then
 const issuedFilePaths = new Map<string, any>(); // file path -> pk of the user it was issued to
 // shortcut: in memory as well, so with several app instances the commit has to reach the instance which ran getUploadUrl; upgrade to an HMAC commit token returned by getUploadUrl then
 const uncommittedUploadPaths = new Set<string>();
+
+function rememberIssuedPath(filePath: string, adminUser: AdminUser) {
+  issuedFilePaths.set(filePath, adminUser.pk);
+  // unref: a script which uploads a file must be able to exit
+  setTimeout(() => issuedFilePaths.delete(filePath), ISSUED_PATH_TTL_MS).unref();
+}
+
 export default class UploadPlugin extends AdminForthPlugin {
   options: PluginOptions;
 
@@ -424,6 +434,28 @@ export default class UploadPlugin extends AdminForthPlugin {
       meta: pluginFrontendOptions,
     }
 
+    // ** HOOKS FOR CREATE AND EDIT **//
+
+    // the path comes from the client, and the plugin signs and deletes whatever a record stores,
+    // so a user can save only a file uploaded by them or one they already see
+    const checkNewPaths = async (value: any, oldValue: any, adminUser: AdminUser | undefined, extra: any) => {
+      // a system write has no user, and an approved change was checked for its author when it was requested
+      if (!adminUser || extra?.adminforth_plugin_crud_approve?.callingFromApprovalPlugin) return { ok: true };
+      const oldPaths = this.normalizePaths(oldValue);
+      // getUploadUrl does not know the user, so its paths are taken from anyone
+      for (const p of this.normalizePaths(value)) {
+        if (oldPaths.includes(p) || issuedFilePaths.get(p) === adminUser.pk || uncommittedUploadPaths.has(p)) continue;
+        if (await this.isFileVisible(p, adminUser)) continue;
+        return { ok: false, error: 'You can save only files you uploaded' };
+      }
+      return { ok: true };
+    };
+    // first, to check the value of the client and not a path set by a hook of the app
+    resourceConfig.hooks.create.beforeSave.unshift(({ record, adminUser, extra }: any) =>
+      checkNewPaths(record[pathColumnName], null, adminUser, extra));
+    resourceConfig.hooks.edit.beforeSave.unshift(({ updates, oldRecord, adminUser, extra }: any) =>
+      checkNewPaths(updates[pathColumnName], oldRecord[pathColumnName], adminUser, extra));
+
     // ** HOOKS FOR CREATE **//
 
 
@@ -566,7 +598,8 @@ export default class UploadPlugin extends AdminForthPlugin {
    * app's own endpoints, which decide who may upload, so they are system writes on behalf of
    * `adminUser` that run the resource hooks and validation.
    */
-  private recordWriter(adminUser: AdminUser, extra?: HttpExtra, oldRecord?: any) {
+  private recordWriter(filePath: string, adminUser: AdminUser, extra?: HttpExtra, oldRecord?: any) {
+    rememberIssuedPath(filePath, adminUser);
     return this.adminforth.resource(this.resourceConfig.resourceId).asSystem({ adminUser, extra, oldRecord });
   }
 
@@ -653,9 +686,8 @@ export default class UploadPlugin extends AdminForthPlugin {
 
         const result = await this.getFileUploadUrl( originalFilename, contentType, size, originalExtension, recordPk, record );
         if ('filePath' in result) {
-          // only a path issued here may be attached to a generation, otherwise any key in the bucket could be fed to it
-          issuedFilePaths.set(result.filePath, adminUser.pk);
-          setTimeout(() => issuedFilePaths.delete(result.filePath), 1_800_000);
+          // only a path issued here may be saved or attached to a generation, otherwise any key in the bucket could be used
+          rememberIssuedPath(result.filePath, adminUser);
         }
         return result;
       }
@@ -926,7 +958,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error('resourceConfig is not initialized yet');
     }
 
-    const { error: createError, createdRecord } = await this.recordWriter(adminUser, extra)
+    const { error: createError, createdRecord } = await this.recordWriter(filePath, adminUser, extra)
       .create({ ...(recordAttributes ?? {}), [this.options.pathColumnName]: this.pathColumnValue(filePath) });
 
     if (createError) {
@@ -1078,7 +1110,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error(`Upload failed with status ${resp.status}: ${bodyText}`);
     }
 
-    const { error: updateError } = await this.recordWriter(adminUser, extra, existingRecord)
+    const { error: updateError } = await this.recordWriter(filePath, adminUser, extra, existingRecord)
       .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
 
     if (updateError) {
@@ -1243,7 +1275,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       size ?? undefined,
     );
     uncommittedUploadPaths.add(filePath);
-    setTimeout(() => uncommittedUploadPaths.delete(filePath), 1_800_000);
+    setTimeout(() => uncommittedUploadPaths.delete(filePath), ISSUED_PATH_TTL_MS).unref();
 
     return {
       uploadUrl,
@@ -1302,7 +1334,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     }
 
     this.takeUncommittedUploadPath(filePath);
-    const { error: updateError } = await this.recordWriter(adminUser, extra, existingRecord)
+    const { error: updateError } = await this.recordWriter(filePath, adminUser, extra, existingRecord)
       .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
 
     if (updateError) {
@@ -1339,7 +1371,7 @@ export default class UploadPlugin extends AdminForthPlugin {
   // so they take only a fresh path of getUploadUrl, never any key of the bucket the caller names
   private takeUncommittedUploadPath(filePath: string) {
     if (!uncommittedUploadPaths.delete(filePath)) {
-      throw new Error('filePath must be a path returned by getUploadUrl in the last 30 minutes and not committed yet');
+      throw new Error('filePath must be a path returned by getUploadUrl in the last 24 hours and not committed yet');
     }
   }
 
@@ -1360,7 +1392,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     // Mark this key as used so lifecycle rules do not delete it.
     await this.markKeyForNotDeletion(filePath);
 
-    const { error: createError, createdRecord } = await this.recordWriter(adminUser, extra)
+    const { error: createError, createdRecord } = await this.recordWriter(filePath, adminUser, extra)
       .create({ ...(recordAttributes ?? {}), [this.options.pathColumnName]: this.pathColumnValue(filePath) });
 
     if (createError) {

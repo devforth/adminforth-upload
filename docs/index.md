@@ -346,6 +346,15 @@ Mapping an extension to a content type which browsers execute (`text/html`, `ima
 
 Requesting an upload URL requires permission to write the record the file belongs to: `edit` on the target record when editing an existing one, `create` otherwise. Users who can only view the resource get `403` even if they call the API directly, and `maxFileSize` is enforced on the backend as well, not only in the browser.
 
+When a user saves a record, every new path in `pathColumnName` must be one of these, otherwise the save is refused with `You can save only files you uploaded`:
+
+- a path issued to this user for an upload in the last 24 hours, or returned by [`getUploadUrl`](./upload-api.md)
+- a path stored in a record of the same resource which the user can see, e.g. when they clone it
+
+So a user can't put the path of a hidden file into their own record to download or delete it. Paths set by your own `beforeSave` hooks are not checked. If your backend code writes a path on its own, use the [upload helpers](./upload-api.md), or call `asSystem()` without `adminUser`.
+
+> ☝ The issued paths are kept in the memory of the process. With several app instances, the save has to reach the instance which issued the upload URL, e.g. with sticky sessions. After a restart, a file which was uploaded but not saved yet has to be uploaded again.
+
 ## Image generation
 
 Upload plugin supports AI generation for images. Yo use it you need to install image generation adapter.

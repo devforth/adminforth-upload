@@ -53,7 +53,7 @@ function createStorageAdapter() {
 
 const ADMIN_USER = { pk: 'user-1', username: 'admin', dbUser: {} };
 
-function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any, visible = (_record: any) => true } = {}) {
+function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any, visible = (_record: any) => true, appBeforeSave = [] as any[] } = {}) {
   const storageAdapter = createStorageAdapter();
   // the hooks get records from core, the tests only keep them in memory
   // EQ never finds one path in a stored list, as in SQL databases. LIKE is a substring match, for an array column too
@@ -68,7 +68,12 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
   const list = async (filter: any, limit: number) => resource.records.filter((r) => matches(r, filter)).slice(0, limit);
   const count = async (filter: any) => resource.records.filter((r) => matches(r, filter)).length;
   const getVisible = async (filter: any) => resource.records.find((r) => visible(r) && matches(r, filter)) ?? null;
-  const resource = { records, get, list, count, asUser: () => ({ get: getVisible }) };
+  // writes of the upload helpers run the hooks too, like in core
+  const asSystem = ({ adminUser, extra }: any) => ({
+    create: (record: any) => createRecord({ id: 'new', ...record }, adminUser, extra),
+    update: (id: string, updates: any) => editRecord(id, updates, adminUser, extra),
+  });
+  const resource = { records, get, list, count, asUser: () => ({ get: getVisible }), asSystem };
   const resourceConfig: any = {
     resourceId: 'photos',
     label: 'Photos',
@@ -77,8 +82,8 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
       { name: 'path', label: 'Path', showIn: { show: true, list: true }, ...(isArray && { isArray: { enabled: true } }) },
     ],
     hooks: {
-      create: { afterSave: [] },
-      edit: { afterSave: [] },
+      create: { beforeSave: [...appBeforeSave], afterSave: [] },
+      edit: { beforeSave: [...appBeforeSave], afterSave: [] },
       delete: { afterSave: [] },
       show: { afterDatasourceResponse: [] },
       list: { afterDatasourceResponse: [] },
@@ -105,14 +110,25 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
 
   adminforthMock.interpretResource.mockResolvedValue({ allowedActions: allowed });
 
+  const beforeSaveError = async (hooks: any[], params: any) => {
+    for (const hook of hooks) {
+      const { ok, error } = await hook(params);
+      if (!ok || error) return error ?? 'Operation aborted by hook';
+    }
+  };
+
   // after save hooks run on the stored state, like in core: the record is already updated or deleted
-  const editRecord = async (id: string, updates: any) => {
+  // without adminUser it is a system write
+  const editRecord = async (id: string, updates: any, adminUser?: any, extra?: any) => {
     const record = resource.records.find((r) => r.id === id);
     const oldRecord = { ...record };
+    const error = await beforeSaveError(resourceConfig.hooks.edit.beforeSave, { updates, oldRecord, adminUser, extra });
+    if (error) return { error };
     Object.assign(record, updates);
     for (const hook of resourceConfig.hooks.edit.afterSave) {
       await hook({ updates, oldRecord });
     }
+    return {};
   };
   const deleteRecord = async (id: string) => {
     const record = resource.records.find((r) => r.id === id);
@@ -121,11 +137,14 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
       await hook({ record });
     }
   };
-  const createRecord = async (record: any) => {
+  const createRecord = async (record: any, adminUser?: any, extra?: any) => {
+    const error = await beforeSaveError(resourceConfig.hooks.create.beforeSave, { record, adminUser, extra });
+    if (error) return { error };
     resource.records.push(record);
     for (const hook of resourceConfig.hooks.create.afterSave) {
       await hook({ record });
     }
+    return { createdRecord: record };
   };
 
   return { plugin, storageAdapter, resource, endpoints, callEndpoint, editRecord, deleteRecord, createRecord };
@@ -219,7 +238,6 @@ describe('server-side callers', () => {
 
   it('uploadFromBufferToNewRecord signs the exact buffer size', async () => {
     const { plugin, storageAdapter } = setup();
-    plugin.adminforth.createResourceRecord = vi.fn(async ({ record }: any) => ({ createdRecord: { id: 'new', ...record } }));
     const fetchMock = vi.fn(async () => ({ ok: true }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -499,5 +517,165 @@ describe('commit helpers', () => {
 
     expect(result).toEqual({ path: 'photos/dog.png', previewUrl: 'https://storage/photos/dog.png?download', newRecordPk: 'new' });
     expect(writer.create).toHaveBeenCalledWith({ path: 'photos/dog.png' });
+  });
+});
+
+describe('saving a path', () => {
+  const REFUSED = { error: 'You can save only files you uploaded' };
+  const VICTIM = { id: 'hidden', path: 'photos/secret.png' };
+  const HOUR = 3_600_000;
+
+  // every test takes its own file name, the issued paths live in the module
+  const upload = async (callEndpoint: any, originalFilename: string, adminUser = ADMIN_USER) => (await callEndpoint(
+    'get_file_upload_url', { originalFilename, originalExtension: 'png', contentType: 'image/png', size: 500 }, adminUser,
+  )).filePath;
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('refuses to create a record with a file of a record the user can not see', async () => {
+    const { createRecord, resource, storageAdapter } = setup({ records: [VICTIM], visible: (r) => r.id !== 'hidden' });
+
+    expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual(REFUSED);
+
+    expect(resource.records).toEqual([VICTIM]);
+    expect(storageAdapter.markKeyForNotDeletion).not.toHaveBeenCalled();
+  });
+
+  it('refuses to put such a file into an existing record', async () => {
+    const { editRecord, resource } = setup({ records: [VICTIM, { id: '1', path: 'photos/own.png' }], visible: (r) => r.id !== 'hidden' });
+
+    expect(await editRecord('1', { path: VICTIM.path }, ADMIN_USER)).toEqual(REFUSED);
+
+    expect(resource.records[1].path).toBe('photos/own.png');
+  });
+
+  it('refuses a key of the bucket no record of the resource stores', async () => {
+    const { createRecord } = setup();
+
+    expect(await createRecord({ id: '1', path: 'other-app/backup.sql' }, ADMIN_USER)).toEqual(REFUSED);
+  });
+
+  it('refuses a path issued to another user', async () => {
+    const { callEndpoint, createRecord } = setup();
+    const path = await upload(callEndpoint, 'of-another-user', { ...ADMIN_USER, pk: 'user-2' });
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual(REFUSED);
+  });
+
+  it('array column: refuses the list when one of its new paths is not of the user', async () => {
+    const { callEndpoint, editRecord } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }] });
+    const path = await upload(callEndpoint, 'array-refused');
+
+    expect(await editRecord('1', { path: ['photos/a.png', path, VICTIM.path] }, ADMIN_USER)).toEqual(REFUSED);
+  });
+
+  it('array column: saves the uploaded file next to the stored ones', async () => {
+    // the stored path is kept even when the user has no access to it by itself
+    const { callEndpoint, editRecord } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }], visible: () => false });
+    const path = await upload(callEndpoint, 'array-saved');
+
+    expect(await editRecord('1', { path: ['photos/a.png', path] }, ADMIN_USER)).toEqual({});
+  });
+
+  it('saves an uploaded file, also from a form which was open for hours or was refused at first', async () => {
+    vi.useFakeTimers();
+    const { callEndpoint, createRecord } = setup();
+    const path = await upload(callEndpoint, 'long-form');
+
+    vi.advanceTimersByTime(23 * HOUR);
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path } });
+    expect(await createRecord({ id: '2', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '2', path } });
+  });
+
+  it('forgets an uploaded file which was not saved in a day', async () => {
+    vi.useFakeTimers();
+    const { callEndpoint, createRecord } = setup();
+    const path = await upload(callEndpoint, 'forgotten');
+
+    vi.advanceTimersByTime(25 * HOUR);
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual(REFUSED);
+  });
+
+  it('saves a path of getUploadUrl, as custom create and edit components do', async () => {
+    vi.useFakeTimers();
+    const { plugin, createRecord } = setup();
+    const { filePath: path } = await plugin.getUploadUrl({ filename: 'custom-component.png', contentType: 'image/png' });
+
+    vi.advanceTimersByTime(23 * HOUR);
+
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path } });
+  });
+
+  it('saves a clone of a record the user can see', async () => {
+    const { createRecord } = setup({ records: [{ id: '1', path: 'photos/a.png' }] });
+
+    expect(await createRecord({ id: '2', path: 'photos/a.png' }, ADMIN_USER)).toEqual({ createdRecord: { id: '2', path: 'photos/a.png' } });
+  });
+
+  it('lets a user clear the file and edit other fields', async () => {
+    const { editRecord } = setup({ records: [{ id: '1', path: 'photos/a.png' }], visible: () => false });
+
+    expect(await editRecord('1', { title: 'b' }, ADMIN_USER)).toEqual({});
+    expect(await editRecord('1', { path: null }, ADMIN_USER)).toEqual({});
+  });
+
+  it('does not limit system writes, which have no user', async () => {
+    const { createRecord } = setup();
+
+    expect(await createRecord({ id: '1', path: 'seed/default.png' })).toEqual({ createdRecord: { id: '1', path: 'seed/default.png' } });
+  });
+
+  it('does not limit a path set by a hook of the app', async () => {
+    const setDefault = async ({ record }: any) => {
+      record.path ??= 'seed/default.png';
+      return { ok: true };
+    };
+    const { createRecord } = setup({ appBeforeSave: [setDefault] });
+
+    expect(await createRecord({ id: '1' }, ADMIN_USER)).toEqual({ createdRecord: { id: '1', path: 'seed/default.png' } });
+  });
+
+  it('with the approval plugin checks the author of the change, not the reviewer', async () => {
+    const requests: any[] = [];
+    const APPROVING = { adminforth_plugin_crud_approve: { callingFromApprovalPlugin: true } };
+    const requestApproval = async ({ record, extra }: any) => {
+      if (extra === APPROVING) return { ok: true };
+      requests.push(record);
+      return { ok: false, error: 'Sent for approval' };
+    };
+    const { callEndpoint, createRecord } = setup({ appBeforeSave: [requestApproval] });
+    const path = await upload(callEndpoint, 'approval');
+
+    expect(await createRecord({ id: '1', path: VICTIM.path }, ADMIN_USER)).toEqual(REFUSED);
+    expect(await createRecord({ id: '1', path }, ADMIN_USER)).toEqual({ error: 'Sent for approval' });
+    expect(requests).toEqual([{ id: '1', path }]);
+
+    expect(await createRecord(requests[0], { ...ADMIN_USER, pk: 'reviewer' }, APPROVING)).toEqual({ createdRecord: { id: '1', path } });
+  });
+
+  it.each([ADMIN_USER, { isExternalUser: true, pk: null, dbUser: {}, username: 'empty' }])('the upload helpers save their own files for user $username', async (adminUser) => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
+    const { plugin, resource } = setup({ records: [{ id: '1', path: 'photos/old.png' }], visible: () => false });
+    const buffer = Buffer.alloc(300);
+    const name = (helper: string) => `${helper}-${adminUser.username}.png`;
+    const saved = (id: string) => resource.records.findLast((r) => r.id === id).path;
+
+    await plugin.uploadFromBufferToNewRecord({ filename: name('buffer-new'), contentType: 'image/png', buffer, adminUser });
+    expect(saved('new')).toBe(`photos/${name('buffer-new')}`);
+
+    await plugin.uploadFromBufferToExistingRecord({ recordId: '1', filename: name('buffer-edit'), contentType: 'image/png', buffer, adminUser });
+    expect(saved('1')).toBe(`photos/${name('buffer-edit')}`);
+
+    const { filePath: newPath } = await plugin.getUploadUrl({ filename: name('commit-new'), contentType: 'image/png' });
+    await plugin.commitUrlToNewRecord({ filePath: newPath, adminUser });
+    expect(saved('new')).toBe(newPath);
+
+    const { filePath: editPath } = await plugin.getUploadUrl({ recordId: '1', filename: name('commit-edit'), contentType: 'image/png' });
+    await plugin.commitUrlToUpdateExistingRecord({ recordId: '1', filePath: editPath, adminUser });
+    expect(saved('1')).toBe(editPath);
   });
 });
