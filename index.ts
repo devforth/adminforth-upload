@@ -7,7 +7,7 @@ import {
   CommitUrlToNewRecordParams,
   GetUploadUrlParams,
 } from './types.js';
-import { AdminForthPlugin, AdminForthResource, AdminUser, AllowedActionsEnum, Filters, HttpExtra, IAdminForth, IHttpServer, suggestIfTypo, RateLimiter } from "adminforth";
+import { AdminForthPlugin, AdminForthResource, AdminUser, AllowedActionsEnum, Filters, HttpExtra, IAdminForth, IHttpServer, suggestIfTypo, RateLimiter, encodeRecordId } from "adminforth";
 import { Readable } from "stream";
 import { randomUUID } from "crypto";
 import { interpretResource, ActionCheckSource } from 'adminforth';
@@ -163,17 +163,14 @@ export default class UploadPlugin extends AdminForthPlugin {
 
         let record = preloadedRecord;
         if (record === undefined && recordPk) {
-          // get record by recordPk
-          const pkName = this.resourceConfig.columns.find((column: any) => column.primaryKey)?.name;
-          record = await this.adminforth.resource(this.resourceConfig.resourceId).get(
-            [Filters.EQ(pkName, recordPk)]
-          )
+          record = await this.getRecord(recordPk);
         }
 
         const sanitizeFileName = (name) => {
           return name
             .normalize("NFKD")                
             .replace(/[^a-zA-Z0-9._-]/g, "_")
+            .slice(0, 200) // file systems allow 255 bytes for a name, and filePath usually adds more to it
         }        
         const fileName = sanitizeFileName(originalFilename);  
         const filePath: string = this.options.filePath({ originalFilename: fileName, originalExtension: extension, contentType: safeContentType, record });
@@ -252,17 +249,23 @@ export default class UploadPlugin extends AdminForthPlugin {
   private async isFileVisible(filePath: string, adminUser: AdminUser): Promise<boolean> {
     const { pathColumnName } = this.options;
     const resource = this.adminforth.resource(this.resourceConfig.resourceId);
-    let filter: any = Filters.EQ(pathColumnName, filePath);
-    if (this.storesListOfPaths()) {
-      const pkNames = this.resourceConfig.columns.filter((column: any) => column.primaryKey).map((column: any) => column.name);
-      // SQL databases do not find one path in a stored list with EQ. LIKE finds similar paths too, so the exact one is picked here
-      // shortcut: 100 records with a similar path are checked, raise it when a file is refused because more records match
-      const similar = await resource.list(Filters.LIKE(pathColumnName, filePath), 100, 0, [], [...pkNames, pathColumnName]);
-      const owners = similar.filter((record) => this.normalizePaths(record[pathColumnName]).includes(filePath));
-      if (!owners.length) return false;
-      filter = Filters.OR(owners.map((record) => Filters.AND(pkNames.map((name) => Filters.EQ(name, record[name])))));
+    const getVisible = (filter: any) => resource.asUser(adminUser).get(filter).catch(() => null);
+    const hasFile = (record: any) => this.normalizePaths(record[pathColumnName]).includes(filePath);
+    const isMongo = this.adminforth.config.dataSources.find(({ id }) => id === this.resourceConfig.dataSource).url.startsWith('mongodb');
+    // MongoDB finds one path in a stored list with EQ and can use an index for it, SQL databases need LIKE
+    const filter = this.storesListOfPaths() && !isMongo ? Filters.LIKE(pathColumnName, filePath) : Filters.EQ(pathColumnName, filePath);
+    const record = await getVisible(filter);
+    if (!record || hasFile(record)) return !!record;
+
+    // the filter can find records with similar paths too, so the exact path is picked here
+    // shortcut: 10,000 records with a similar path are checked, raise it when a file is refused because more records match
+    const pkNames = this.resourceConfig.columns.filter((column: any) => column.primaryKey).map((column: any) => column.name);
+    const owners = (await resource.list(filter, 10_000, 0, [], [...pkNames, pathColumnName])).filter(hasFile);
+    for (let i = 0; i < owners.length; i += 100) {
+      const isOwner = owners.slice(i, i + 100).map((owner) => Filters.AND(pkNames.map((name) => Filters.EQ(name, owner[name]))));
+      if (await getVisible(Filters.OR(isOwner))) return true;
     }
-    return !!await resource.asUser(adminUser).get(filter).catch(() => null);
+    return false;
   }
 
   private async storesOneOf(paths: string[]): Promise<boolean> {
@@ -368,6 +371,27 @@ export default class UploadPlugin extends AdminForthPlugin {
     return false;
   }
 
+  /**
+   * Storage key of a file by its public or download URL, null if the URL does not start like the URLs of this storage.
+   */
+  async getKeyFromUrl(url: string): Promise<string | null> {
+    const probe = 'test_filepath';
+    const probeUrl = this.options.preview?.previewUrl
+      ? this.options.preview.previewUrl({ filePath: probe })
+      : await this.options.storageAdapter.getDownloadUrl(probe, 1800);
+    const prefix = probeUrl.slice(0, probeUrl.indexOf(probe));
+    try {
+      // the local adapter returns paths without a host
+      const fileUrl = /^\/(?!\/)/.test(prefix) ? new URL(url, 'http://localhost').pathname : url;
+      if (!prefix || !fileUrl.startsWith(prefix)) {
+        return null;
+      }
+      return decodeURIComponent(fileUrl.slice(prefix.length).split(/[?#]/)[0]) || null;
+    } catch {
+      return null;
+    }
+  }
+
   instanceUniqueRepresentation(pluginOptions: any) : string {
     return `${pluginOptions.pathColumnName}`;
   }
@@ -427,7 +451,6 @@ export default class UploadPlugin extends AdminForthPlugin {
       minListWidth: this.options.preview?.minListWidth,
       minShowWidth: this.options.preview?.minShowWidth,
       generationPrompt: this.options.generation?.generationPrompt,
-      recorPkFieldName: this.resourceConfig.columns.find((column: any) => column.primaryKey)?.name,
       pathColumnName: this.options.pathColumnName,
     };
     // define components which will be imported from other components
@@ -635,6 +658,12 @@ export default class UploadPlugin extends AdminForthPlugin {
     return this.adminforth.resource(this.resourceConfig.resourceId).asSystem({ adminUser, extra, oldRecord });
   }
 
+  private async getRecord(recordId: any, visibleTo?: AdminUser): Promise<any> {
+    const resource = this.adminforth.resource(this.resourceConfig.resourceId);
+    const connector = this.adminforth.connectors[this.resourceConfig.dataSource];
+    return (visibleTo ? resource.asUser(visibleTo) : resource).get(connector.getPrimaryKeyFilters!(this.resourceConfig, recordId));
+  }
+
   private async checkUploadAllowed(adminUser: AdminUser, recordPk: any): Promise<{ allowed: boolean, error?: string, record?: any }> {
     if (recordPk === undefined || recordPk === null || recordPk === '') {
       const { allowedActions } = await interpretResource(
@@ -651,17 +680,14 @@ export default class UploadPlugin extends AdminForthPlugin {
       return { allowed: true };
     }
 
-    const pkName = this.resourceConfig.columns.find((column: any) => column.primaryKey)?.name;
-    const resource = this.adminforth.resource(this.resourceConfig.resourceId);
-    const filter = Filters.EQ(pkName, recordPk);
     // looked up as the user, so a record outside their row scope is treated as missing;
     // both are reported as a permission error to not leak which records exist
-    const visibleRecord = await resource.asUser(adminUser).get(filter).catch(() => null);
+    const visibleRecord = await this.getRecord(recordPk, adminUser).catch(() => null);
     if (!visibleRecord) {
       return { allowed: false, error: 'You do not have permission to upload files to this record' };
     }
     // filePath and attachFiles are server-side and get the full row, backendOnly columns included
-    const record = await resource.get(filter);
+    const record = await this.getRecord(recordPk);
     const { allowedActions } = await interpretResource(
       adminUser,
       this.resourceConfig,
@@ -821,9 +847,13 @@ export default class UploadPlugin extends AdminForthPlugin {
         const attachFiles = await this.getAttachFiles(record, adminUser);
         const attachmentFiles = [
           ...attachFiles.filter((_, index) => attachFileIndexes.includes(index)),
-          ...await Promise.all(uploadedFilePaths.map((filePath) => this.options.preview?.previewUrl
-            ? this.options.preview.previewUrl({ filePath })
-            : this.options.storageAdapter.getDownloadUrl(filePath, 1800))),
+          ...await Promise.all(uploadedFilePaths.map(async (filePath) => {
+            const url = await (this.options.preview?.previewUrl
+              ? this.options.preview.previewUrl({ filePath })
+              : this.options.storageAdapter.getDownloadUrl(filePath, 1800));
+            // the local storage adapter returns a path without a host, which an image adapter can not load
+            return url?.startsWith('/') ? this.options.storageAdapter.getKeyAsDataURL(filePath).catch(() => url) : url;
+          })),
         ];
         const jobId = randomUUID();
         jobs.set(jobId, { status: "in_progress" });
@@ -1002,9 +1032,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error(`Error creating record after upload: ${createError}`);
     }
 
-    const pkColumn = this.resourceConfig.columns.find((column: any) => column.primaryKey);
-    const pkName = pkColumn?.name;
-    const newRecordPk = pkName && createdRecord ? createdRecord[pkName] : undefined;
+    const newRecordPk = createdRecord ? encodeRecordId(this.resourceConfig, createdRecord) : undefined;
 
     let previewUrl: string;
     if (this.options.preview?.previewUrl) {
@@ -1046,15 +1074,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error('resourceConfig is not initialized yet');
     }
 
-    const pkColumn = this.resourceConfig.columns.find((column: any) => column.primaryKey);
-    const pkName = pkColumn?.name;
-    if (!pkName) {
-      throw new Error('Primary key column not found in resource configuration');
-    }
-
-    const existingRecord = await this.adminforth
-      .resource(this.resourceConfig.resourceId)
-      .get([Filters.EQ(pkName, recordId)]);
+    const existingRecord = await this.getRecord(recordId);
 
     if (!existingRecord) {
       throw new Error(`Record with id ${recordId} not found`);
@@ -1234,17 +1254,9 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error('resourceConfig is not initialized yet');
     }
 
-    const pkColumn = this.resourceConfig.columns.find((column: any) => column.primaryKey);
-    const pkName = pkColumn?.name;
-    if (!pkName) {
-      throw new Error('Primary key column not found in resource configuration');
-    }
-
     let existingRecord: any = undefined;
     if (recordId !== undefined && recordId !== null) {
-      existingRecord = await this.adminforth
-        .resource(this.resourceConfig.resourceId)
-        .get([Filters.EQ(pkName, recordId)]);
+      existingRecord = await this.getRecord(recordId);
 
       if (!existingRecord) {
         throw new Error(`Record with id ${recordId} not found`);
@@ -1342,15 +1354,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error('resourceConfig is not initialized yet');
     }
 
-    const pkColumn = this.resourceConfig.columns.find((column: any) => column.primaryKey);
-    const pkName = pkColumn?.name;
-    if (!pkName) {
-      throw new Error('Primary key column not found in resource configuration');
-    }
-
-    const existingRecord = await this.adminforth
-      .resource(this.resourceConfig.resourceId)
-      .get([Filters.EQ(pkName, recordId)]);
+    const existingRecord = await this.getRecord(recordId);
 
     if (!existingRecord) {
       throw new Error(`Record with id ${recordId} not found`);
@@ -1436,9 +1440,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error(`Error creating record after upload: ${createError}`);
     }
 
-    const pkColumn = this.resourceConfig.columns.find((column: any) => column.primaryKey);
-    const pkName = pkColumn?.name;
-    const newRecordPk = pkName && createdRecord ? createdRecord[pkName] : undefined;
+    const newRecordPk = createdRecord ? encodeRecordId(this.resourceConfig, createdRecord) : undefined;
 
     let previewUrl: string;
     if (this.options.preview?.previewUrl) {

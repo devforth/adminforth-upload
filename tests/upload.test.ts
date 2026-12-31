@@ -35,6 +35,7 @@ const adminforthMock = vi.hoisted(() => {
     interpretResource: vi.fn(),
     suggestIfTypo: () => null,
     RateLimiter: class {},
+    encodeRecordId: ({ columns }: any, record: any) => columns.filter((c: any) => c.primaryKey).map((c: any) => record[c.name]).join('~'),
   };
 });
 
@@ -46,6 +47,7 @@ function createStorageAdapter() {
   return {
     getUploadSignedUrl: vi.fn(async (key: string) => ({ uploadUrl: `https://storage/${key}?signed`, uploadExtraParams: {} })),
     getDownloadUrl: vi.fn(async (key: string) => `https://storage/${key}?download`),
+    getKeyAsDataURL: vi.fn(async () => ''),
     markKeyForDeletion: vi.fn(async () => {}),
     markKeyForNotDeletion: vi.fn(async () => {}),
     setupLifecycle: vi.fn(async () => {}),
@@ -55,15 +57,16 @@ function createStorageAdapter() {
 
 const ADMIN_USER = { pk: 'user-1', username: 'admin', dbUser: {} };
 
-function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any, visible = (_record: any) => true, appBeforeSave = [] as any[] } = {}) {
+function setup({ isArray = false, records = [] as any[], allowed = { create: true, edit: true }, generation = undefined as any, visible = (_record: any) => true, appBeforeSave = [] as any[], keys = ['id'], databaseUrl = 'sqlite://test.db' } = {}) {
   const storageAdapter = createStorageAdapter();
   // the hooks get records from core, the tests only keep them in memory
-  // EQ never finds one path in a stored list, as in SQL databases. LIKE is a substring match, for an array column too
+  // EQ finds one path in a stored list only on MongoDB. LIKE is a substring match, for an array column too
   const matches = (r: any, filter: any): boolean => {
     if (Array.isArray(filter)) return filter.every((f) => matches(r, f));
     const { field, operator, value, subFilters } = filter;
     if (operator === 'and') return subFilters.every((f: any) => matches(r, f));
     if (operator === 'or') return subFilters.some((f: any) => matches(r, f));
+    if (operator === 'eq' && databaseUrl.startsWith('mongodb') && Array.isArray(r[field])) return r[field].includes(value);
     if (operator === 'in') return value.includes(r[field]);
     return operator === 'like' ? String(r[field] ?? '').includes(value) : r[field] === value;
   };
@@ -79,9 +82,10 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
   const resource = { records, get, list, count, asUser: () => ({ get: getVisible }), asSystem };
   const resourceConfig: any = {
     resourceId: 'photos',
+    dataSource: 'db',
     label: 'Photos',
     columns: [
-      { name: 'id', primaryKey: true },
+      ...keys.map((name) => ({ name, primaryKey: true })),
       { name: 'path', label: 'Path', showIn: { show: true, list: true }, ...(isArray && { isArray: { enabled: true } }) },
     ],
     hooks: {
@@ -92,7 +96,14 @@ function setup({ isArray = false, records = [] as any[], allowed = { create: tru
       list: { afterDatasourceResponse: [] },
     },
   };
-  const adminforth: any = { resource: () => resource, activatedPlugins: [] };
+  const getPrimaryKeyFilters = (_resource: any, recordId: any) => {
+    const values = keys.length > 1 ? recordId.split('~') : [recordId];
+    if (values.length !== keys.length) {
+      throw new Error('Record id is not valid');
+    }
+    return keys.map((field, i) => ({ field, operator: 'eq', value: values[i] }));
+  };
+  const adminforth: any = { resource: () => resource, activatedPlugins: [], connectors: { db: { getPrimaryKeyFilters } }, config: { dataSources: [{ id: 'db', url: databaseUrl }] } };
   const plugin: any = new UploadPlugin({
     pathColumnName: 'path',
     storageAdapter,
@@ -222,6 +233,27 @@ describe('get_file_upload_url', () => {
   });
 });
 
+describe('composite primary key', () => {
+  const records = [{ ord: 'A', pos: '1', path: 'photos/one.png' }, { ord: 'A', pos: '2', path: 'photos/two.png' }];
+  const file = { originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500 };
+
+  it('finds the record by its full id', async () => {
+    const { callEndpoint, plugin, resource } = setup({ keys: ['ord', 'pos'], records });
+    const filePath = vi.spyOn(plugin.options, 'filePath');
+
+    expect(await callEndpoint('get_file_upload_url', { ...file, recordPk: 'A~2' })).toMatchObject({ filePath: 'photos/cat.png' });
+    expect(filePath).toHaveBeenCalledWith(expect.objectContaining({ record: resource.records[1] }));
+  });
+
+  it('refuses an id without all key parts like a record the user cannot see', async () => {
+    const { callEndpoint } = setup({ keys: ['ord', 'pos'], records });
+    const refused = { error: 'You do not have permission to upload files to this record' };
+
+    expect(await callEndpoint('get_file_upload_url', { ...file, recordPk: 'A' })).toEqual(refused);
+    expect(await callEndpoint('get_file_upload_url', { ...file, recordPk: 'A~3' })).toEqual(refused);
+  });
+});
+
 describe('file types the browser or the plugin does not know', () => {
   it('uploads a file without a browser content type and names an unknown extension instead of throwing', async () => {
     const { callEndpoint, plugin, storageAdapter } = setup();
@@ -345,6 +377,26 @@ describe('cleanup marks', () => {
 
 });
 
+describe('getKeyFromUrl', () => {
+  it('cuts off exactly the base the storage puts before a key', async () => {
+    const { plugin, storageAdapter } = setup();
+    const cases: [string, string, string | null][] = [
+      ['/admin/static/source/', '/admin/static/source/2026/a%20b.png', '2026/a b.png'],
+      ['/admin/static/source/', 'https://admin.example.com/admin/static/source/2026/a.png?expires=1', '2026/a.png'],
+      ['/files/', '/files/2026/a.png', '2026/a.png'],
+      ['https://s3.example.com/bucket/', 'https://s3.example.com/bucket/2026/a.png#x', '2026/a.png'],
+      ['https://cdn.example.com/assets/', 'https://cdn.example.com/other/a.png', null],
+    ];
+    for (const [base, url, key] of cases) {
+      storageAdapter.getDownloadUrl = async (path: string) => `${base}${path}?signature=1`;
+      expect(await plugin.getKeyFromUrl(url)).toBe(key);
+    }
+
+    plugin.options.preview = { previewUrl: ({ filePath }: any) => `https://img.example.com/w200/${filePath}` };
+    expect(await plugin.getKeyFromUrl('https://img.example.com/w200/2026/a.png')).toBe('2026/a.png');
+  });
+});
+
 describe('get-file-download-url', () => {
   it('signs a file of an existing record (edit preview, clone of a record)', async () => {
     const { callEndpoint } = setup({ records: [{ id: '1', path: 'photos/old.png' }] });
@@ -360,9 +412,17 @@ describe('get-file-download-url', () => {
       .toEqual({ error: 'You do not have permission to download this file' });
   });
 
-  describe('of a column with several files', () => {
-    const DENIED = { error: 'You do not have permission to download this file' };
+  const DENIED = { error: 'You do not have permission to download this file' };
 
+  it('signs the exact stored path', async () => {
+    const { callEndpoint, resource } = setup({ records: [{ id: '1', path: 'photos/A.png' }] });
+    Object.assign(resource, { list: async () => resource.records, asUser: () => ({ get: async () => resource.records[0] }) });
+
+    expect(await callEndpoint('get-file-download-url', { filePath: 'photos/A.png' })).toEqual({ url: 'https://storage/photos/A.png?download' });
+    expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual(DENIED);
+  });
+
+  describe('of a column with several files', () => {
     it('signs every file of the list', async () => {
       const { callEndpoint } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png', 'photos/b.png'] }] });
 
@@ -390,6 +450,38 @@ describe('get-file-download-url', () => {
 
       expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual(DENIED);
       expect(storageAdapter.getDownloadUrl).not.toHaveBeenCalled();
+    });
+
+    it('does not sign a file when the user can not read the path column', async () => {
+      const { callEndpoint, resource } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }] });
+      const { get } = resource.asUser();
+      // core refuses a filter by a hidden column
+      resource.asUser = () => ({ get: async (filter: any) => {
+        if (JSON.stringify(filter).includes('"path"')) throw new Error('Filter: column "path" cannot be used');
+        return get(filter);
+      } });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual(DENIED);
+    });
+
+    it('finds the file when more than 100 records with the same or a longer path go first', async () => {
+      const others = (path: (i: number) => string) => Array.from({ length: 150 }, (_, i) => ({ id: `other-${i}`, path: [path(i)] }));
+      const own = { id: 'own', path: ['photos/a.png'] };
+      const shared = setup({ isArray: true, records: [...others(() => 'photos/a.png'), own], visible: (r) => r.id === 'own' });
+      const longer = setup({ isArray: true, records: [...others((i) => `${i}/photos/a.png`), own] });
+
+      for (const { callEndpoint } of [shared, longer]) {
+        expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual({ url: 'https://storage/photos/a.png?download' });
+      }
+    });
+
+    it('looks for the exact path on MongoDB, so the search can use an index', async () => {
+      const { callEndpoint, resource } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }], databaseUrl: 'mongodb://localhost/test' });
+      const get = vi.fn(resource.asUser().get);
+      resource.asUser = () => ({ get });
+
+      expect(await callEndpoint('get-file-download-url', { filePath: 'photos/a.png' })).toEqual({ url: 'https://storage/photos/a.png?download' });
+      expect(get.mock.calls).toEqual([[{ field: 'path', operator: 'eq', value: 'photos/a.png' }]]);
     });
   });
 });
@@ -443,6 +535,25 @@ describe('image generation', () => {
     for (const recordId of [undefined, null, '']) {
       expect(await callEndpoint('get_attachment_files', { recordId })).toEqual({ error: 'Missing recordId' });
     }
+  });
+
+  it('attaches an uploaded file as a data URL when the storage adapter returns a path without a host', async () => {
+    const { callEndpoint, generate, plugin, storageAdapter } = setupGeneration();
+    storageAdapter.getDownloadUrl.mockResolvedValue('/static/photos/cat.png');
+    storageAdapter.getKeyAsDataURL.mockResolvedValue('data:image/png;base64,AA==');
+    const { filePath } = await callEndpoint('get_file_upload_url', {
+      originalFilename: 'cat', originalExtension: 'png', contentType: 'image/png', size: 500,
+    });
+
+    await callEndpoint('create-image-generation-job', { prompt: 'a cat', attachFileIndexes: [], uploadedFilePaths: [filePath] });
+
+    await vi.waitFor(() => expect(generate).toHaveBeenCalled());
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ inputFiles: ['data:image/png;base64,AA=='] }));
+
+    plugin.options.preview = { previewUrl: async () => 'https://cdn/cat.png' };
+    await callEndpoint('create-image-generation-job', { prompt: 'a cat', attachFileIndexes: [], uploadedFilePaths: [filePath] });
+
+    await vi.waitFor(() => expect(generate).toHaveBeenLastCalledWith(expect.objectContaining({ inputFiles: ['https://cdn/cat.png'] })));
   });
 
   it('returns the generated images when only a part of the variants fails, and fails the job when the adapter answers nothing', async () => {

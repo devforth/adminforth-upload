@@ -254,6 +254,11 @@ function humanifySize(size) {
 }
 
 
+let lastUploadId = 0;
+let uploading = false;
+// shown again if an upload fails, because the value still points to this file
+let fileBeforeUpload = { preview: null, uploaded: false, size: 0 };
+
 const onFileChange = async (e) => {
   // if empty then return
   const files = e.target?.files || e.dataTransfer.files
@@ -262,18 +267,11 @@ const onFileChange = async (e) => {
     return;
   }
 
-  imgPreview.value = null;
-  progress.value = 0;
-  uploaded.value = false;
-  
   const file = files[0];
 
   // get filename, extension, size, mimeType
   const { name, size, type } = file;
 
-  uploadedSize.value = size;
-
-  
   const extension = name.split('.').pop();
   const nameNoExtension = name.replace(`.${extension}`, '');
   // validate file extension
@@ -301,13 +299,34 @@ const onFileChange = async (e) => {
     return;
   }
 
+  // only the newest upload may change the field, an earlier one can finish later
+  const uploadId = ++lastUploadId;
+  let failed = false;
+  const showFileBeforeUpload = () => {
+    failed = true;
+    imgPreview.value = fileBeforeUpload.preview;
+    uploaded.value = fileBeforeUpload.uploaded;
+    uploadedSize.value = fileBeforeUpload.size;
+    progress.value = 0;
+  };
+  if (!uploading) {
+    fileBeforeUpload = { preview: imgPreview.value, uploaded: uploaded.value, size: uploadedSize.value };
+  }
+  uploading = true;
+  imgPreview.value = null;
+  progress.value = 0;
+  uploaded.value = false;
+  uploadedSize.value = size;
+
   emit('update:inValidity', t('Upload in progress...'));
   try {
     // supports preview
     if (type.startsWith('image/')) {
       const reader = new FileReader();
       reader.onload = (e) => {
-        imgPreview.value = e.target.result;
+        if (uploadId === lastUploadId && !failed) {
+          imgPreview.value = e.target.result;
+        }
       }
       reader.readAsDataURL(file);
     }
@@ -324,21 +343,22 @@ const onFileChange = async (e) => {
         },
     });
 
+    if (uploadId !== lastUploadId) {
+      return;
+    }
     if (error) {
       adminforth.alert({
         message: t('File was not uploaded because of error: {error}', { error }),
         variant: 'danger'
       });
-      imgPreview.value = null;
-      uploaded.value = false;
-      progress.value = 0;
+      showFileBeforeUpload();
       return;
     }
 
     const xhr = new XMLHttpRequest();
     const success = await new Promise((resolve) => {
       xhr.upload.onprogress = (e) => {
-        if (e.lengthComputable) {
+        if (e.lengthComputable && uploadId === lastUploadId) {
           progress.value = Math.round((e.loaded / e.total) * 100);
         }
       };
@@ -354,6 +374,9 @@ const onFileChange = async (e) => {
       })
       xhr.send(file);
     });
+    if (uploadId !== lastUploadId) {
+      return;
+    }
     if (!success) {
       adminforth.alert({
         messageHtml: `<div>${t('Sorry but the file was not uploaded because of internal storage Request Error:')}</div>
@@ -363,24 +386,26 @@ const onFileChange = async (e) => {
         variant: 'danger',
         timeout: 30,
       });
-      imgPreview.value = null;
-      uploaded.value = false;
-      progress.value = 0;
+      showFileBeforeUpload();
       return;
     }
     uploaded.value = true;
     emit('update:value', filePath);
   } catch (error) {
     console.error('Error uploading file:', error);
+    if (uploadId !== lastUploadId) {
+      return;
+    }
     adminforth.alert({
       message: t('Sorry but the file was not be uploaded. Please try again: {error}', { error: error.message }),
       variant: 'danger'
     });
-    imgPreview.value = null;
-    uploaded.value = false;
-    progress.value = 0;
+    showFileBeforeUpload();
   } finally {
-    emit('update:inValidity', false);
+    if (uploadId === lastUploadId) {
+      uploading = false;
+      emit('update:inValidity', false);
+    }
   }
 }
 

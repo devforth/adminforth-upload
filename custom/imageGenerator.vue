@@ -174,6 +174,8 @@ import { useRoute } from 'vue-router';
 
 const { t: $t, t } = useI18n();
 const route = useRoute();
+// on other pages the id in the address is not the id of this record, for example in an inline list
+const recordId = route.name === 'resource-edit' ? route.params.primaryKey : undefined;
 
 
 const prompt = ref('');
@@ -233,7 +235,6 @@ onMounted(async () => {
   const compiledTemplate = tpl({ field: props.meta.pathColumnLabel, resource: props.meta.resourceLabel, ...props.record });
   prompt.value = compiledTemplate;
   
-  const recordId = props.record[props.meta.recorPkFieldName];
   if (recordId === undefined || recordId === null || recordId === '') return;
 
   try {
@@ -327,7 +328,7 @@ async function generateImages() {
         method: 'POST',
         body: {
           prompt: prompt.value,
-          recordId: props.record[props.meta.recorPkFieldName],
+          recordId,
           attachFileIndexes: requestAttachmentFiles.value.filter((file) => file.filePath === undefined).map((file) => file.attachFileIndex),
           uploadedFilePaths: requestAttachmentFiles.value.filter((file) => file.filePath !== undefined).map((file) => file.filePath),
         },
