@@ -371,15 +371,21 @@ export default class UploadPlugin extends AdminForthPlugin {
     return false;
   }
 
-  /**
-   * Storage key of a file by its public or download URL, null if the URL does not start like the URLs of this storage.
-   */
-  async getKeyFromUrl(url: string): Promise<string | null> {
+  /** What the addresses of this storage have before the key. */
+  async getUrlPrefix(): Promise<string> {
     const probe = 'test_filepath';
     const probeUrl = this.options.preview?.previewUrl
       ? this.options.preview.previewUrl({ filePath: probe })
       : await this.options.storageAdapter.getDownloadUrl(probe, 1800);
-    const prefix = probeUrl.slice(0, probeUrl.indexOf(probe));
+    return probeUrl.slice(0, probeUrl.indexOf(probe));
+  }
+
+  /**
+   * Storage key of a file by its public or download URL, null if the URL does not start like the URLs of this storage.
+   * For many URLs get the prefix once, signing it for every URL is slow.
+   */
+  async getKeyFromUrl(url: string, urlPrefix?: string): Promise<string | null> {
+    const prefix = urlPrefix ?? await this.getUrlPrefix();
     try {
       // the local adapter returns paths without a host
       const fileUrl = /^\/(?!\/)/.test(prefix) ? new URL(url, 'http://localhost').pathname : url;

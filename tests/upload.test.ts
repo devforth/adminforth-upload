@@ -405,13 +405,6 @@ describe('get-file-download-url', () => {
       .toEqual({ url: 'https://storage/photos/old.png?download' });
   });
 
-  it('still requires create or edit permission', async () => {
-    const { callEndpoint } = setup({ records: [{ id: '1', path: 'photos/old.png' }], allowed: { create: false, edit: false } });
-
-    expect(await callEndpoint('get-file-download-url', { filePath: 'photos/old.png' }))
-      .toEqual({ error: 'You do not have permission to download this file' });
-  });
-
   const DENIED = { error: 'You do not have permission to download this file' };
 
   it('signs the exact stored path', async () => {

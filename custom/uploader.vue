@@ -72,7 +72,7 @@
 
 <script setup lang="ts">
 import { computed, ref, onMounted, watch, getCurrentInstance } from 'vue'
-import { callAdminForthApi } from '@/utils'
+import { atob_function, callAdminForthApi } from '@/utils'
 import { Button, ProgressBar, Tooltip } from '@/afcl';
 import { IconCircleCheck, IconCloudUpload, IconWandSparkles, IconX } from '@iconify-prerendered/vue-lucide';
 import { useI18n } from 'vue-i18n';
@@ -131,7 +131,7 @@ onMounted(async () => {
   const previewColumnName = `previewUrl_${props.meta.pluginInstanceId}`;
   let queryValues;
   try { 
-    queryValues = JSON.parse(atob(route.query.values as string));
+    queryValues = JSON.parse(atob_function(route.query.values as string));
   } catch (e) {
     queryValues = {};
   }
