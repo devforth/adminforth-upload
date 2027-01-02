@@ -28,7 +28,7 @@
           />
           <button
             type="button"
-            class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 absolute -top-2 -end-2 flex items-center justify-center w-5 h-5 rounded-full border-2 border-lightDialogBackgorund bg-lightButtonsBackground text-lightButtonsText dark:border-darkDialogBackgorund dark:bg-darkButtonsBackground dark:text-darkButtonsText transition-opacity"
+            class="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(pointer:coarse)]:opacity-100 absolute -top-2 -end-2 flex items-center justify-center w-5 h-5 rounded-full border-2 border-lightDialogBackgorund bg-lightButtonsBackground text-lightButtonsText dark:border-darkDialogBackgorund dark:bg-darkButtonsBackground dark:text-darkButtonsText transition-opacity"
             :aria-label="$t('Remove file')"
             :title="$t('Remove file')"
             @click="removeFileFromList(key)"
@@ -139,6 +139,10 @@
           </Button>
         </div>
       </div>
+
+      <p v-if="warningMessage" role="status" class="text-sm text-lightWarning dark:text-darkWarning">
+        {{ $t('Some images were not generated:') }} {{ warningMessage }}
+      </p>
     </div>
   </Dialog>
 
@@ -174,8 +178,6 @@ import { useRoute } from 'vue-router';
 
 const { t: $t, t } = useI18n();
 const route = useRoute();
-// on other pages the id in the address is not the id of this record, for example in an inline list
-const recordId = route.name === 'resource-edit' ? route.params.primaryKey : undefined;
 
 
 const prompt = ref('');
@@ -185,6 +187,8 @@ const props = defineProps({
   record: Object,
   humanifySize: Function,
 });
+// a list gives the id with the record, the id in the address can belong to another one, for example to the parent of an inline list
+const recordId = props.record?._primaryKeyValue ?? (route.name === 'resource-edit' ? route.params.primaryKey : undefined);
 const images = ref([]);
 const loading = ref(false);
 const attachmentFiles = ref<string[]>([])
@@ -291,6 +295,7 @@ const loadingTimer: Ref<number | null> = ref(null);
 
 
 const errorMessage: Ref<string | null> = ref(null);
+const warningMessage: Ref<string | null> = ref(null);
 
 const historicalAverage: Ref<number | null> = ref(null);
 
@@ -311,6 +316,7 @@ async function getHistoricalAverage() {
 
 async function generateImages() {
   errorMessage.value = null;
+  warningMessage.value = null;
   loading.value = true;
   loadingTimer.value = 0;
   const start = Date.now();
@@ -397,6 +403,7 @@ async function generateImages() {
       ...images.value,
       ...(jobResponse?.job?.images || []),
     ];
+    warningMessage.value = jobResponse?.job?.warning ?? null;
   } finally {
     clearInterval(ticker);
     loadingTimer.value = null;
@@ -467,7 +474,7 @@ async function uploadFile(file: any): Promise<{ url: string, filePath: string } 
           contentType: type,
           size,
           originalExtension: extension,
-          recordPk: route?.params?.primaryKey,
+          recordPk: recordId ?? route?.params?.primaryKey,
         },
     });
     if (error) {

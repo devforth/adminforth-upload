@@ -267,6 +267,27 @@ describe('file types the browser or the plugin does not know', () => {
   });
 });
 
+describe('storage setup at start', () => {
+  const s3Error = (httpStatusCode?: number) => Object.assign(new Error('Could not check bucket'), { cause: { $metadata: { httpStatusCode } } });
+
+  it('tries again after an outage and still fails for a wrong config', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { plugin, storageAdapter } = setup();
+    for (const outage of [s3Error(), s3Error(503)]) {
+      storageAdapter.setupLifecycle = vi.fn().mockRejectedValueOnce(outage).mockResolvedValue(undefined);
+      await plugin.setupLifecycleRule();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(storageAdapter.setupLifecycle).toHaveBeenCalledTimes(2);
+    }
+    for (const wrongConfig of [s3Error(403), new Error('Bucket "b" does not exist')]) {
+      storageAdapter.setupLifecycle = vi.fn().mockRejectedValue(wrongConfig);
+      await expect(plugin.setupLifecycleRule()).rejects.toThrow(wrongConfig);
+    }
+    vi.useRealTimers();
+  });
+});
+
 describe('server-side callers', () => {
   it('getFileUploadUrl without size (e.g. oauth avatars) is not limited, as before', async () => {
     const { plugin, storageAdapter } = setup();
@@ -479,6 +500,30 @@ describe('get-file-download-url', () => {
   });
 });
 
+describe('get-file-preview-url', () => {
+  const preview = { previewUrl: ({ filePath }: any) => `https://cdn/${filePath}?signed` };
+  const refused = { error: 'You do not have permission to see this file' };
+
+  it.each([[false, 'photos/a.png'], [true, ['photos/b.png', 'photos/a.png']]])('needs a record the user can see (list of files: %s)', async (isArray, path) => {
+    const records = [{ id: '1', path }, { id: '2', path: isArray ? ['photos/hidden.png'] : 'photos/hidden.png' }];
+    const { callEndpoint, plugin } = setup({ isArray, records, visible: (r) => r.id === '1' });
+    plugin.options.preview = preview;
+
+    expect(await callEndpoint('get-file-preview-url', { filePath: 'photos/a.png' })).toEqual({ url: 'https://cdn/photos/a.png?signed' });
+    expect(await callEndpoint('get-file-preview-url', { filePath: 'photos/a' })).toEqual(refused);
+    expect(await callEndpoint('get-file-preview-url', { filePath: 'photos/hidden.png' })).toEqual(refused);
+  });
+
+  it('gives a user the link of a file which this user has just uploaded', async () => {
+    const { callEndpoint, plugin } = setup();
+    plugin.options.preview = preview;
+    await callEndpoint('get_file_upload_url', { originalFilename: 'fresh', originalExtension: 'png', contentType: 'image/png', size: 500 });
+
+    expect(await callEndpoint('get-file-preview-url', { filePath: 'photos/fresh.png' })).toEqual({ url: 'https://cdn/photos/fresh.png?signed' });
+    expect(await callEndpoint('get-file-preview-url', { filePath: 'photos/fresh.png' }, { ...ADMIN_USER, pk: 'user-2' })).toEqual(refused);
+  });
+});
+
 describe('image generation', () => {
   it('starts with the reserved variables in the prompt, and still names a column that does not exist', () => {
     expect(() => setup({ generation: { generationPrompt: 'Photo for {{field}} of {{ resource }}, {{path}}' } })).not.toThrow();
@@ -562,7 +607,8 @@ describe('image generation', () => {
     };
 
     generate.mockRejectedValueOnce(new Error('overloaded'));
-    expect(await runJob()).toEqual({ status: 'completed', images: ['https://ai/generated.png'], error: undefined });
+    expect(await runJob()).toEqual({ status: 'completed', images: ['https://ai/generated.png'], warning: expect.stringContaining('overloaded') });
+    expect(await runJob()).toEqual({ status: 'completed', images: ['https://ai/generated.png', 'https://ai/generated.png'] });
 
     generate.mockResolvedValue(undefined as any);
     expect(await runJob()).toMatchObject({ status: 'failed', error: expect.stringContaining('Image generation failed') });
@@ -638,6 +684,23 @@ describe('commit helpers', () => {
 
     expect(result).toEqual({ path: 'photos/dog.png', previewUrl: 'https://storage/photos/dog.png?download', newRecordPk: 'new' });
     expect(writer.create).toHaveBeenCalledWith({ path: 'photos/dog.png' });
+  });
+});
+
+describe('files added to one record at the same time', () => {
+  it('are all stored, also from a hook of such a write', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true })));
+    const { plugin, resource, resourceConfig, storageAdapter } = setup({ isArray: true, records: [{ id: '1', path: ['photos/a.png'] }] });
+    const add = (name: string) => plugin.uploadFromBufferToExistingRecord({ recordId: '1', filename: `${name}.png`, contentType: 'image/png', buffer: Buffer.alloc(3), adminUser: ADMIN_USER });
+    resourceConfig.hooks.edit.afterSave.push(async ({ updates }: any) => {
+      if (updates.path.at(-1) === 'photos/b.png') await add('from-a-hook');
+    });
+
+    await Promise.all(['b', 'c', 'd'].map(add));
+
+    const added = ['photos/b.png', 'photos/c.png', 'photos/d.png', 'photos/from-a-hook.png'];
+    expect([...resource.records[0].path].sort()).toEqual(['photos/a.png', ...added]);
+    expect(storageAdapter.markKeyForDeletion).not.toHaveBeenCalled();
   });
 });
 

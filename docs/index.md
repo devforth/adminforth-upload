@@ -12,7 +12,7 @@ This plugin allows you to upload files to Amazon S3 bucket.
 ## Installation
 
 ```
-pnpm add @adminforth/upload --save
+pnpm add @adminforth/upload
 ```
 
 Plugin needs some storage adapter to store files and serve them for preview.
@@ -22,7 +22,7 @@ Plugin needs some storage adapter to store files and serve them for preview.
 Amazon S3 is probably the most popular storage service.
 
 ```
-pnpm add @adminforth/storage-adapter-amazon-s3 --save
+pnpm add @adminforth/storage-adapter-amazon-s3
 ```
 
 1. Go to https://aws.amazon.com and login.
@@ -289,7 +289,7 @@ Also you will have to enable static website hosting in your bucket settings and 
 The local storage adapter saves files directly on the server’s filesystem and serves them through Express routes. It supports both public and private modes (with presigned URLs).
 
 ```
-pnpm add @adminforth/storage-adapter-local --save
+pnpm add @adminforth/storage-adapter-local
 ```
 
 > If pnpm stops with `ERR_PNPM_IGNORED_BUILDS`, set `classic-level: false` under `allowBuilds` in `pnpm-workspace.yaml` and run `pnpm install` again. The package works without its install script. New apps made with `create-app` already have this line.
@@ -409,8 +409,6 @@ new ImageGenerationAdapterOpenAI({
       quality: 'high',  
   //diff-add
     },
-  //diff-add
-    outputSize: '1536x1024' // size of generated image
 }),
 ```
 
@@ -565,6 +563,8 @@ You can set the maximum width for the preview image in the `./resources/apartmen
 
 });
 ```
+
+To show the plain value or your own component in the list and on the show page, set `preview: { usePreviewComponents: false }`.
 
 ## Using plugin for uploading avatar
 

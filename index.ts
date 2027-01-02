@@ -8,6 +8,7 @@ import {
   GetUploadUrlParams,
 } from './types.js';
 import { AdminForthPlugin, AdminForthResource, AdminUser, AllowedActionsEnum, Filters, HttpExtra, IAdminForth, IHttpServer, suggestIfTypo, RateLimiter, encodeRecordId } from "adminforth";
+import { AsyncLocalStorage } from "async_hooks";
 import { Readable } from "stream";
 import { randomUUID } from "crypto";
 import { interpretResource, ActionCheckSource } from 'adminforth';
@@ -96,6 +97,9 @@ const EXTENSION_CONTENT_TYPES: Record<string, string> = {
   otf: 'font/otf',
 };
 const jobs = new Map();
+// shortcut: in memory, so two app instances can still overwrite each other's path; upgrade to a conditional update in the database then
+const recordWrites = new Map<string, Promise<any>>(); // plugin instance and record -> its last path write
+const insideRecordWrite = new AsyncLocalStorage<boolean>();
 // a form can stay open for long after the upload; the storage adapters delete a file no record uses after a day or later
 const ISSUED_PATH_TTL_MS = 24 * 60 * 60 * 1000;
 // shortcut: in memory like `jobs`, so with several app instances a generation has to reach the instance which issued the upload URL; upgrade to a shared key-value adapter then
@@ -243,7 +247,12 @@ export default class UploadPlugin extends AdminForthPlugin {
   // a clone or an import may share a key with another record: keep the file while any record still points to it.
   // LIKE is a substring match, so a false hit only leaves the file in storage
   private async isKeyInUse(filePath: string) {
-    return await this.adminforth.resource(this.resourceConfig.resourceId).count(Filters.LIKE(this.options.pathColumnName, filePath)) > 0;
+    // a record of another upload column can keep the same file
+    for (const plugin of this.adminforth.activatedPlugins as any[]) {
+      if (plugin.constructor.name === 'UploadPlugin'
+        && await this.adminforth.resource(plugin.resourceConfig.resourceId).count(Filters.LIKE(plugin.options.pathColumnName, filePath)) > 0) return true;
+    }
+    return false;
   }
 
   private async isFileVisible(filePath: string, adminUser: AdminUser): Promise<boolean> {
@@ -345,7 +354,8 @@ export default class UploadPlugin extends AdminForthPlugin {
 
       })
     );
-    jobs.set(jobId, { status: "completed", images: images.filter(Boolean), error: images.some(Boolean) ? undefined : error });
+    // with at least one image an error is only a warning: the images are shown together with it
+    jobs.set(jobId, { status: "completed", images: images.filter(Boolean), [images.some(Boolean) ? 'warning' : 'error']: error });
     return { ok: true };
   };
 
@@ -404,7 +414,17 @@ export default class UploadPlugin extends AdminForthPlugin {
 
   async setupLifecycleRule() {
     const adapterUserUniqueRepresentation = `${this.resourceConfig.resourceId}-${this.pluginInstanceId}`;
-    this.options.storageAdapter.setupLifecycle(adapterUserUniqueRepresentation);
+    try {
+      await this.options.storageAdapter.setupLifecycle(adapterUserUniqueRepresentation);
+    } catch (err) {
+      // an S3 error without an answer or with 5xx is a short outage, everything else is a wrong config and has to stop the start
+      const { $metadata } = err.cause ?? err;
+      if (!$metadata || $metadata.httpStatusCode < 500) {
+        throw err;
+      }
+      console.error('[UploadPlugin] Storage is not available, trying again in a minute:', err.message);
+      setTimeout(() => this.setupLifecycleRule().catch((e) => console.error('[UploadPlugin] Could not set up storage:', e)), 60_000).unref();
+    }
   }
 
   async genPreviewUrl(record: any) {
@@ -670,6 +690,30 @@ export default class UploadPlugin extends AdminForthPlugin {
     return (visibleTo ? resource.asUser(visibleTo) : resource).get(connector.getPrimaryKeyFilters!(this.resourceConfig, recordId));
   }
 
+  // path writes of one record run one after another: each of them has to see the paths the previous one saved
+  private async savePathToRecord(recordId: any, filePath: string, adminUser: AdminUser, extra?: HttpExtra): Promise<any> {
+    const key = `${this.pluginInstanceId}/${recordId}`;
+    const write = () => insideRecordWrite.run(true, async () => {
+      const record = await this.getRecord(recordId);
+      const existingPaths = this.normalizePaths(record?.[this.options.pathColumnName]);
+      return this.recordWriter(filePath, adminUser, extra, record)
+        .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
+    });
+    if (insideRecordWrite.getStore()) {
+      return write(); // called from a hook of a running write: waiting in the queue here could never end
+    }
+
+    const result = (recordWrites.get(key) ?? Promise.resolve()).then(write, write);
+    recordWrites.set(key, result);
+    try {
+      return await result;
+    } finally {
+      if (recordWrites.get(key) === result) {
+        recordWrites.delete(key);
+      }
+    }
+  }
+
   private async checkUploadAllowed(adminUser: AdminUser, recordPk: any): Promise<{ allowed: boolean, error?: string, record?: any }> {
     if (recordPk === undefined || recordPk === null || recordPk === '') {
       const { allowedActions } = await interpretResource(
@@ -797,6 +841,11 @@ export default class UploadPlugin extends AdminForthPlugin {
           return { error: 'Missing filePath' };
         }
         if (this.options.preview?.previewUrl) {
+          // like the download link, only for a file of a record the user can see, or one the user has just uploaded
+          if (issuedFilePaths.get(filePath) !== adminUser.pk && !await this.isFileVisible(filePath, adminUser)) {
+            response.setStatus(403);
+            return { error: 'You do not have permission to see this file' };
+          }
           const url = this.options.preview.previewUrl({ filePath });
           return { url };
         }
@@ -1168,8 +1217,7 @@ export default class UploadPlugin extends AdminForthPlugin {
       throw new Error(`Upload failed with status ${resp.status}: ${bodyText}`);
     }
 
-    const { error: updateError } = await this.recordWriter(filePath, adminUser, extra, existingRecord)
-      .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
+    const { error: updateError } = await this.savePathToRecord(recordId, filePath, adminUser, extra);
 
     if (updateError) {
       try {
@@ -1376,8 +1424,7 @@ export default class UploadPlugin extends AdminForthPlugin {
     }
 
     this.takeUncommittedUploadPath(filePath);
-    const { error: updateError } = await this.recordWriter(filePath, adminUser, extra, existingRecord)
-      .update(recordId, { [this.options.pathColumnName]: this.pathColumnValue(filePath, existingPaths) });
+    const { error: updateError } = await this.savePathToRecord(recordId, filePath, adminUser, extra);
 
     if (updateError) {
       try {

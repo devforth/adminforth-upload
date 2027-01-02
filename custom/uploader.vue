@@ -5,7 +5,7 @@
         :humanifySize="humanifySize"  
       ></ImageGenerator>
 
-      <div v-if="meta.generateImages" class="absolute right-2 top-2 z-10">
+      <div v-if="meta.generateImages && !readonly" class="absolute right-2 top-2 z-10">
         <Tooltip>
           <Button
             type="button"
@@ -23,13 +23,13 @@
       </div>
 
       <label :for="inputId" 
-        class="af-uploader flex flex-col items-center justify-center w-full min-h-32 px-3 py-5 border border-dashed rounded-lg cursor-pointer transition-colors hover:bg-lightDropzoneBackgroundHover hover:border-lightDropzoneBorderHover dark:hover:bg-darkDropzoneBackgroundHover dark:hover:border-darkDropzoneBorderHover"
-        @dragover.prevent="() => dragging = true"
+        class="af-uploader relative has-[>:focus-visible]:ring-[3px] has-[>:focus-visible]:ring-lightFocusRing dark:has-[>:focus-visible]:ring-darkFocusRing flex flex-col items-center justify-center w-full min-h-32 px-3 py-5 border border-dashed rounded-lg cursor-pointer transition-colors hover:bg-lightDropzoneBackgroundHover hover:border-lightDropzoneBorderHover dark:hover:bg-darkDropzoneBackgroundHover dark:hover:border-darkDropzoneBorderHover"
+        @dragover.prevent="() => dragging = !readonly"
         @dragleave.prevent="() => dragging = false"
-        @drop.prevent="onFileChange"  
-        :class="dragging
+        @drop.prevent="(e) => { if (!readonly) onFileChange(e); }"
+        :class="[readonly && '!cursor-not-allowed', dragging
           ? 'border-lightDropzoneBorderDragging bg-lightDropzoneBackgroundDragging dark:border-darkDropzoneBorderDragging dark:bg-darkDropzoneBackgroundDragging'
-          : 'border-lightDropzoneBorder bg-lightDropzoneBackground dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground'"
+          : 'border-lightDropzoneBorder bg-lightDropzoneBackground dark:border-darkDropzoneBorder dark:bg-darkDropzoneBackground']"
       >
           <img v-if="typeof imgPreview === 'string' && imgPreview" :src="imgPreview" class="af-uploader-preview max-w-full h-40 mb-3 rounded-default object-contain" />
 
@@ -37,7 +37,7 @@
             <IconCloudUpload class="w-5 h-5" />
           </span>
 
-          <template v-if="!uploaded">
+          <template v-if="!uploaded && !readonly">
             <p class="mb-2 text-sm text-lightDropzoneText dark:text-darkDropzoneText">
               <span class="font-medium text-lightPrimary dark:text-darkPrimary">{{ $t('Click to upload') }}</span> {{ $t('or drag and drop') }}
             </p>
@@ -58,13 +58,13 @@
             <IconCircleCheck class="w-4 h-4 text-lightSuccess dark:text-darkSuccess" aria-hidden="true" />
             <span class="text-lightSuccess dark:text-darkSuccess">{{ $t('File uploaded') }}</span>
             <span v-if="uploadedSize" class="text-xs">{{ humanifySize(uploadedSize) }}</span>
-            <Button type="button" variant="ghost" size="sm" class="af-uploader-clear" @click.stop.prevent="clear">
+            <Button v-if="!readonly" type="button" variant="ghost" size="sm" class="af-uploader-clear" @click.stop.prevent="clear">
               <IconX class="w-3.5 h-3.5" aria-hidden="true" />
               {{ $t('Clear') }}
             </Button>
           </div>
 
-          <input :id="inputId" type="file" :accept="allowedExtensionsAttribute"  class="hidden" @change="onFileChange" ref="uploadInputRef" />
+          <input :id="inputId" type="file" :disabled="readonly" :accept="allowedExtensionsAttribute"  class="sr-only" @change="onFileChange" ref="uploadInputRef" />
       </label>
   </div> 
 
@@ -91,6 +91,7 @@ import adminforth from '@/adminforth';
 const props = defineProps({
   meta: Object,
   record: Object,
+  readonly: Boolean,
   value: [String, Number, Boolean, Object, Array, null],
 })
 
@@ -149,7 +150,7 @@ onMounted(async () => {
     });
     if (resp.error) {
         adminforth.alert({
-          message: t('Error getting file url for field {field}:', { field: props.meta.pathColumnName }),
+          message: `${t('Error getting file url for field {field}:', { field: props.meta.pathColumnName })} ${resp.error}`,
           variant: 'danger'
         });
       return;
@@ -331,7 +332,7 @@ const onFileChange = async (e) => {
       reader.readAsDataURL(file);
     }
     
-    const { uploadUrl, uploadExtraParams, filePath, error, contentType: uploadContentType } = await callAdminForthApi({
+    const response = await callAdminForthApi({
         path: `/plugin/${props.meta.pluginInstanceId}/get_file_upload_url`,
         method: 'POST',
         body: {
@@ -339,13 +340,20 @@ const onFileChange = async (e) => {
           contentType: type,
           size,
           originalExtension: extension,
-          recordPk: route?.params?.primaryKey,
+          // a list gives the id with the record, there the address has none or the one of the parent record
+          recordPk: props.record?._primaryKeyValue ?? route?.params?.primaryKey,
         },
     });
 
     if (uploadId !== lastUploadId) {
       return;
     }
+    // without a response the user has already seen the reason
+    if (!response) {
+      showFileBeforeUpload();
+      return;
+    }
+    const { uploadUrl, uploadExtraParams, filePath, error, contentType: uploadContentType } = response;
     if (error) {
       adminforth.alert({
         message: t('File was not uploaded because of error: {error}', { error }),
